@@ -530,7 +530,7 @@ impl FormalSession {
         let (lookup, slot) = self.bound_slot(path, "write").await?;
         let mode = match mode {
             d::WriteMode::CreateNew => p::WriteMode::CreateNew,
-            d::WriteMode::Replace => p::WriteMode::Replace,
+            d::WriteMode::CreateOrReplace => p::WriteMode::Replace,
         };
         let reply = self
             .execute(
@@ -857,7 +857,7 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
         .write_file(
             WriteOperand::new(
                 PathExpr::parse("root-link/..")?,
-                d::WriteMode::Replace,
+                d::WriteMode::CreateOrReplace,
                 d::Publication::Atomic,
             ),
             Default::default(),
@@ -1306,10 +1306,10 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
         d::Failure::Rejected(d::Rejection::NotDirectory),
     )?;
 
-    first.begin("file", d::WriteMode::Replace).await?;
+    first.begin("file", d::WriteMode::CreateOrReplace).await?;
     first.stage(b"staged").await?;
     let retained = formal.read("/file", d::ReadRange::FULL).await?;
-    second.begin("file", d::WriteMode::Replace).await?;
+    second.begin("file", d::WriteMode::CreateOrReplace).await?;
     second.stage(b"winner").await?;
     second.stage(b"!").await?;
     assert_eq!(

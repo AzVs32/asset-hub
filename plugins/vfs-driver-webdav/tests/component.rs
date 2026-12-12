@@ -465,7 +465,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
 
     let mut replace = storage
         .write_file(
-            write("file", WriteMode::Replace, Publication::Staged)?,
+            write("file", WriteMode::CreateOrReplace, Publication::Staged)?,
             Default::default(),
         )
         .await?;

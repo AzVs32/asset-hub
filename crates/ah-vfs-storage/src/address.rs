@@ -40,17 +40,23 @@ fn validate_path(value: &str) -> Result<(), PathError> {
     Ok(())
 }
 
+/// Reasons a component cannot identify a logical directory entry.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum NameError {
+    /// The component contains no bytes.
     #[error("entry name is empty")]
     Empty,
+    /// The component is a dot or double dot.
     #[error("dot components are not entry names")]
     DotComponent,
+    /// A slash would introduce a second component.
     #[error("entry name contains a path separator")]
     Separator,
+    /// A backslash, colon or NUL occurs in the name.
     #[error("entry name contains a forbidden character")]
     ForbiddenCharacter,
+    /// The component exceeds [`MAX_PATH_BYTES`].
     #[error("entry name exceeds the logical address limit")]
     TooLong,
 }
@@ -66,6 +72,7 @@ pub enum NameError {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EntryName(String);
 impl EntryName {
+    /// Validate one exact component without interpreting a native path.
     pub fn parse(value: &str) -> Result<Self, NameError> {
         validate_name(value)?;
         Ok(Self(value.into()))
@@ -78,6 +85,7 @@ impl EntryName {
         let text = std::str::from_utf8(value).map_err(|_| BackendFailure::UnrepresentableName)?;
         Self::parse(text).map_err(|_| BackendFailure::UnrepresentableName)
     }
+    /// Borrow the original spelling without normalization.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -102,13 +110,17 @@ impl TryFrom<String> for EntryName {
     }
 }
 
+/// Reasons an address is outside the canonical namespace.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum PathError {
+    /// The address starts with a slash.
     #[error("storage address must be relative")]
     Absolute,
+    /// The entire address exceeds [`MAX_PATH_BYTES`], including separators.
     #[error("storage address exceeds the UTF-8 byte limit")]
     TooLong,
+    /// A component violates [`EntryName`] rules.
     #[error("storage address contains an invalid component")]
     InvalidComponent(#[from] NameError),
 }
@@ -119,10 +131,12 @@ pub enum PathError {
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StoragePath(String);
 impl StoragePath {
+    /// Accept the empty root or a slash-separated sequence of valid names within the byte limit.
     pub fn parse(value: &str) -> Result<Self, PathError> {
         validate_path(value)?;
         Ok(Self(value.into()))
     }
+    /// The empty address within this backend.
     pub fn root() -> Self {
         Self::default()
     }
@@ -130,23 +144,33 @@ impl StoragePath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// Whether this address denotes the backend root.
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
     }
+    /// Copy the final name, if present. Use [`Self::file_name`] to borrow it.
     pub fn name(&self) -> Option<EntryName> {
         self.split_name().map(|(_, name)| EntryName(name.into()))
     }
+    /// Copy the parent address. The root has no parent.
     pub fn parent(&self) -> Option<Self> {
         self.split_name().map(|(parent, _)| Self(parent.into()))
     }
     /// Iterate over the validated components of this address in order.
     pub fn entry_names(&self) -> impl DoubleEndedIterator<Item = EntryName> + '_ {
         // The address already contains only validated names. The root has none.
-        self.0
-            .split_terminator('/')
-            .map(|name| EntryName(name.into()))
+        self.components().map(|name| EntryName(name.into()))
     }
-    pub(super) fn split_name(&self) -> Option<(&str, &str)> {
+    /// Borrow each validated component in order. Root yields no components.
+    pub fn components(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.0.split_terminator('/')
+    }
+    /// Borrow the final component, or return `None` for the root.
+    pub fn file_name(&self) -> Option<&str> {
+        self.split_name().map(|(_, name)| name)
+    }
+    /// Borrow the parent address and final name. The root has neither.
+    pub fn split_name(&self) -> Option<(&str, &str)> {
         if self.is_root() {
             None
         } else {
@@ -183,5 +207,37 @@ impl TryFrom<String> for StoragePath {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         validate_path(&value)?;
         Ok(Self(value))
+    }
+}
+
+impl AsRef<str> for EntryName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+impl std::borrow::Borrow<str> for EntryName {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+impl From<EntryName> for String {
+    fn from(value: EntryName) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<str> for StoragePath {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+impl std::borrow::Borrow<str> for StoragePath {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+impl From<StoragePath> for String {
+    fn from(value: StoragePath) -> Self {
+        value.0
     }
 }

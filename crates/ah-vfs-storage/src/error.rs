@@ -1,5 +1,6 @@
 //! Operational context and private diagnostics. Value validation stays in its own errors.
-use super::{Failure, MutationOutcome, Operation};
+use super::Operation;
+pub use super::failure::{BackendFailure, ContractViolation, Failure, MutationOutcome, Rejection};
 use getset::CopyGetters;
 use std::{error::Error, fmt};
 use thiserror::Error;
@@ -17,8 +18,11 @@ use thiserror::Error;
 #[error("{operation}: {failure}; {outcome}")]
 #[getset(get_copy = "pub")]
 pub struct StorageError {
+    /// Logical operation that failed.
     operation: Operation,
+    /// Public cause without diagnostic data.
     failure: Failure,
+    /// Evidence about the effects of this attempt.
     outcome: MutationOutcome,
     #[source]
     #[getset(skip)]

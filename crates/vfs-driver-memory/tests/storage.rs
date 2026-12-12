@@ -256,7 +256,7 @@ async fn readers_pin_old_versions_and_their_capacity_until_released() -> TestRes
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
-                WriteMode::Replace,
+                WriteMode::CreateOrReplace,
                 ah_vfs_storage::Publication::Atomic,
             ),
             Default::default(),
@@ -299,7 +299,7 @@ async fn full_capacity_replacement_requires_staging_room_and_keeps_original_on_a
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
-                WriteMode::Replace,
+                WriteMode::CreateOrReplace,
                 ah_vfs_storage::Publication::Atomic,
             ),
             Default::default(),

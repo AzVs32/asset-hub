@@ -5,7 +5,6 @@ use ah_vfs_storage::{
 };
 use ah_vfs_storage::{
     BoundListRequest, Capabilities, DirectoryCursor, DirectoryPage, DirectorySelection,
-    MutationBinding,
 };
 use ah_vfs_storage::{Entry, EntryType, StoragePath};
 use std::{
@@ -222,10 +221,6 @@ impl Storage for MemoryStorage {
 
     fn storage_capabilities(&self) -> Option<Capabilities> {
         Some(Self::supported_capabilities())
-    }
-
-    fn mutation_binding(&self) -> MutationBinding {
-        MutationBinding::FinalSlotAtomic
     }
 
     fn begin_lookup(&self, operation: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {

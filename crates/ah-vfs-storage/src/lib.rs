@@ -1,5 +1,9 @@
 //! Backend-independent storage contracts for Asset Hub.
 //!
+//! Browse [`address`], [`entry`], [`request`], [`directory`], [`attributes`],
+//! [`capabilities`] and [`error`] by topic. [`adapter`] groups validation and
+//! binding types. The root exports remain available to existing consumers.
+//!
 //! # Construction and boundaries
 //! Requests use named constructors with explicit policies and borrowed accessors.
 //! Constructors that validate addresses return `Result`. Executors can borrow
@@ -301,75 +305,22 @@
 //! }
 //! ```
 //!
-//! # Protocol conversion
-//! A protocol adapter owns its schema, stable wire tags, version negotiation,
-//! framing and resource limits. Encode fields explicitly. Reconstruct domain
-//! values through their public constructors and keep wire types outside this
-//! crate. Apply these rules at the boundary:
-//!
-//! - **Timestamps.** Represent a present [`std::time::SystemTime`] as signed
-//!   64-bit seconds since the Unix epoch and unsigned nanoseconds in
-//!   `0..1_000_000_000`. Use floor seconds for pre-epoch values (half a
-//!   second before the epoch is `(-1, 500_000_000)`). Check the wire range
-//!   on encode and the host range on decode. Decode with checked epoch
-//!   arithmetic, then verify the original pair is recovered on encode to
-//!   catch platform precision loss. An unrepresentable present timestamp
-//!   fails entry conversion as [`ContractViolation::InvalidEntry`]. Omission
-//!   represents an absent timestamp. Never clamp, round or omit on failure.
-//! - **Numbers and presence.** Use declared fixed-width integers. For
-//!   `usize` and `NonZeroUsize`, check conversion in both directions and
-//!   validate nonzero, domain bounds and protocol limits separately. Preserve
-//!   absence independently of zero. For example, an absent read length means
-//!   through EOF, while an explicit zero means an empty range. Validate the
-//!   sum of offset and length with [`ReadRange::new`].
-//! - **Tags and negotiation.** Unknown operations or required semantic tags
-//!   in a request fail before dispatch. A known operation that the executor
-//!   does not support is [`Rejection::Unsupported`]. Unknown tags in a
-//!   response, including entry kinds, failures or mutation outcomes, are
-//!   invalid responses. Unknown mandatory capabilities, unknown values in
-//!   known capability fields and invalid combinations are
-//!   [`ContractViolation::InvalidDeclaration`]. Ignore an unknown extension
-//!   only when the negotiated schema marks it optional and independent of
-//!   known guarantees. On encode, fail if the negotiated schema cannot
-//!   represent a value. Rust discriminants and display strings are not tags.
-//! - **Addresses.** Decode canonical addresses with [`StoragePath::parse`].
-//!   The empty address denotes the backend root. Encode [`LinkTarget`] as opaque bytes.
-//! - **Errors.** A storage failure carries [`Operation`], the [`Failure`]
-//!   family and reason, and [`MutationOutcome`] as independent mandatory
-//!   fields. Check the operation against the correlated request. Reject
-//!   `Unknown` mutation outcome on a read-only operation. Preserve valid
-//!   outcomes explicitly and reconstruct without a remote diagnostic source.
-//!   Encode only the public fields. Error chains and formatted error text
-//!   are local diagnostics. Invalid request fields fail at request decoding.
-//!   An invalid reply is a contract failure, classified by the affected
-//!   response (for example `InvalidPage` or `InvalidAttributes`). Once a
-//!   mutation has been dispatched, an invalid reply leaves its effects
-//!   unknown unless independently established.
-//! - **Collections.** Decode a page with [`DirectoryPage::from_parts`]
-//!   against an independently established [`BoundListRequest`]. Validate the
-//!   reported address, exact identity bytes, entries and explicit end or
-//!   continuation marker before deriving a cursor from the response.
-//!   An incoming continuation must refer to an independently verified
-//!   binding and is subject to authorization on every use. Construct an
-//!   [`XattrList`] with `XattrList::new` and the original request's byte
-//!   limit. Invalid order, duplicates and excessive sizes fail validation.
-//!   Sorting, deduplication or truncation would conceal an invalid reply.
-//! - **Allocation.** Bound the frame before buffering or decompression and
-//!   independently cap decompressed output. Check declared lengths, element
-//!   counts, aggregate byte budgets and integer arithmetic before allocating
-//!   or copying untrusted fields. Enforce limits during decoding of repeated
-//!   fields with no count prefix. Apply request-specific bounds, such as page
-//!   size and attribute bytes, alongside protocol-wide ceilings. A check
-//!   after a decoder has already materialized an unbounded collection cannot
-//!   enforce its allocation budget.
+//! # Response validation
+//! Validate each successful result against independently selected input.
+//! [`EntryExpectation`] checks the canonical address and guaranteed category,
+//! [`DirectoryPage::validate_against`] checks pagination, [`ReadProgress`]
+//! tracks the byte budget and [`AttributeExpectation`] checks typed results.
+//! Adapters own wire tags, encoding limits and protocol negotiation. They
+//! must preserve absent values, exact names and the original failure outcome.
 //!
 //! # Public extension boundaries
 //! Operation modes, their fixed support sets and mutation outcomes are closed.
 //! An added case changes what an executor must handle and breaks exhaustive matches.
 //!
 //! `Operation`, failure and validation categories, `EntryType`, `WriteSupport`,
-//! `DirectorySupport` and `AttributeAction` are open. Callers matching those enums
-//! provide a fallback. Construct extensible payloads through named functions and
+//! `DirectorySupport`, `AttributeAction`, `AttributeResult` and
+//! `AttributeExpectation` are open. Callers matching those enums provide
+//! a fallback. Construct extensible payloads through named functions and
 //! match them with `..`. Attribute actions with a fixed permission value or
 //! removal name use direct tuple variants, and their payload shapes are fixed.
 //! New optional fields on extensible payloads can use defaults in existing
@@ -444,6 +395,17 @@
 //! }
 //! ```
 //!
+//! Attribute responses can gain new result types.
+//! ```compile_fail
+//! use ah_vfs_storage::AttributeResult;
+//! fn check(result: AttributeResult) {
+//!     match result {
+//!         AttributeResult::Permissions(_) | AttributeResult::Names(_)
+//!         | AttributeResult::Value(_) | AttributeResult::Unit => (),
+//!     }
+//! }
+//! ```
+//!
 //! A write request requires an explicit publication guarantee.
 //! ```compile_fail
 //! use ah_vfs_storage::{StoragePath, WriteMode, WriteRequest};
@@ -492,15 +454,25 @@
 //! let changed = StorageError { outcome: MutationOutcome::Unchanged, ..error };
 //! ```
 
-mod address;
-mod attributes;
-mod capabilities;
-mod directory;
-mod entry;
-mod error;
+pub mod address;
+pub mod attributes;
+pub mod capabilities;
+pub mod directory;
+pub mod entry;
+pub mod error;
 mod failure;
 mod link_target;
-mod request;
+pub mod request;
+
+/// Response checks and binding values used by drivers, executors and codecs.
+/// A well-formed value does not authenticate a handle, authorize access or
+/// establish the lifetime of a backend generation.
+pub mod adapter {
+    pub use super::{
+        AttributeExpectation, BoundListRequest, DirectoryIdentity, DirectorySelection,
+        EntryExpectation, ReadProgress, RenameDestination,
+    };
+}
 
 pub use address::{EntryName, MAX_PATH_BYTES, NameError, PathError, StoragePath};
 pub use attributes::{
@@ -515,12 +487,12 @@ pub use directory::{
     BoundListRequest, DirectoryCursor, DirectoryIdentity, DirectoryPage, DirectoryPageError,
     DirectorySelection, ListBindingError, ListRequest, PageSize, PageSizeError,
 };
-pub use entry::{Entry, EntryError, EntryType};
+pub use entry::{Entry, EntryError, EntryExpectation, EntryType};
 pub use error::StorageError;
 pub use failure::{BackendFailure, ContractViolation, Failure, MutationOutcome, Rejection};
 pub use link_target::LinkTarget;
 pub use request::{
-    CreateDirectoryRequest, Operation, Publication, RangeError, ReadLinkRequest, ReadRange,
-    ReadRequest, RemoveKind, RemoveRequest, RenameDestination, RenameMode, RenameRequest,
-    RequestPathError, StatRequest, WriteMode, WriteRequest,
+    CreateDirectoryRequest, Operation, Publication, RangeError, ReadLinkRequest, ReadProgress,
+    ReadRange, ReadRequest, RemoveKind, RemoveRequest, RenameDestination, RenameMode,
+    RenameRequest, RequestPathError, StatRequest, WriteMode, WriteRequest,
 };

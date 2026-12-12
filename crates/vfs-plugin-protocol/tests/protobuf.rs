@@ -444,7 +444,7 @@ fn write_round_trips_binding_and_rejects_implicit_modes() -> Result {
     };
     assert!(slot.entry.is_none());
     assert_eq!(request.path().as_str(), "work/out");
-    assert_eq!(request.mode(), ah_vfs_storage::WriteMode::Replace);
+    assert_eq!(request.mode(), ah_vfs_storage::WriteMode::CreateOrReplace);
     for invalid in [
         p::BoundWrite {
             mode: 0,
@@ -913,5 +913,42 @@ fn page_replies_require_the_selected_directory_and_explicit_completion() -> Resu
     let mut data = Vec::new();
     unrelated.encode_length_delimited(&mut data)?;
     assert_eq!(p::decode_page(&bound, page, &data), invalid);
+    Ok(())
+}
+
+#[test]
+fn recognized_malformed_payloads_keep_their_category_after_decoding() -> Result {
+    use ah_vfs_storage::ContractViolation as C;
+    for (result, data, expected) in [
+        (
+            p::Value::Chunk(p::Chunk { eof: false }),
+            vec![],
+            C::InvalidStream,
+        ),
+        (
+            p::Value::Chunk(p::Chunk { eof: true }),
+            vec![1],
+            C::InvalidStream,
+        ),
+        (
+            p::Value::Entry(p::Entry::default()),
+            vec![],
+            C::InvalidEntry,
+        ),
+        (p::Value::Page(p::Page::default()), vec![], C::InvalidPage),
+    ] {
+        let reply = p::Reply {
+            result: Some(result),
+            data,
+        };
+        let error = p::decode_reply(&reply.encode_to_vec())
+            .err()
+            .ok_or("malformed response accepted")?;
+        assert_eq!(error.response_violation(), expected);
+    }
+    assert_eq!(
+        p::CodecError::InvalidData.response_violation(),
+        C::InvalidResponse
+    );
     Ok(())
 }

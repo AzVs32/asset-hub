@@ -34,6 +34,11 @@ enum Capability {
   CAPABILITY_PERMISSIONS_READ = 15; CAPABILITY_PERMISSIONS_WRITE = 16;
   CAPABILITY_XATTRS_READ = 17; CAPABILITY_XATTRS_WRITE = 18;
   CAPABILITY_READ_LINK = 19; CAPABILITY_FINAL_SLOT_ATOMIC = 20;
+  // Optional refinements for asymmetric publication. Require the corresponding
+  // write mode. Older peers ignore these and safely admit staged writes only.
+  // ATOMIC_PUBLISH still covers all advertised modes and excludes refinements.
+  CAPABILITY_ATOMIC_WRITE_NEW = 21;
+  CAPABILITY_ATOMIC_WRITE_REPLACE = 22;
 }
 enum EntryKind {
   ENTRY_KIND_UNSPECIFIED = 0; ENTRY_KIND_FILE = 1; ENTRY_KIND_DIR = 2;
@@ -199,6 +204,7 @@ message StorageCall {
 // Writes stage a whole file until Commit. Unsupported atomic/mode requests fail
 // before staging. Commit and Abort are terminal, including errors/cancellation;
 // uncertain mutation results are MUTATION_OUTCOME_UNKNOWN and must never be replayed.
+// REPLACE creates an absent file or replaces an existing regular file.
 enum WriteMode { WRITE_MODE_UNSPECIFIED = 0; CREATE_NEW = 1; REPLACE = 2; }
 enum Publication { PUBLICATION_UNSPECIFIED = 0; STAGED = 1; ATOMIC = 2; }
 // Each WASM storage Store and gRPC storage session opens exactly one Storage,

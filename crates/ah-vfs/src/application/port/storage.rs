@@ -2,9 +2,10 @@
 
 use super::StorageAttributes;
 use ah_vfs_storage::{
-    AttributeRequest, AttributeResult, AttributeSupport, BoundListRequest, Capabilities,
-    CreateDirectoryRequest, DirectoryCursor, DirectoryPage, DirectorySelection, ListRequest,
-    MutationBinding, ReadRequest, RemoveRequest, RenameRequest, StatRequest, WriteRequest,
+    AttributeRequest, AttributeResult, BoundListRequest, Capabilities, CreateDirectoryRequest,
+    DirectoryCursor, DirectoryPage, DirectorySelection, EntryExpectation, ListRequest,
+    MutationBinding, ReadProgress, ReadRange, ReadRequest, RemoveRequest, RenameRequest,
+    StatRequest, WriteRequest,
 };
 use ah_vfs_storage::{
     BackendFailure, Entry, EntryName, EntryType, LinkTarget, ReadLinkRequest, StoragePath,
@@ -37,7 +38,9 @@ pub trait Storage: Send + Sync {
     /// The mutation binding guarantee this implementation provides. It must
     /// match the driver's declaration for every opened instance.
     fn mutation_binding(&self) -> MutationBinding {
-        MutationBinding::ParentPinned
+        self.storage_capabilities()
+            .map(|caps| caps.mutation_binding())
+            .unwrap_or_default()
     }
 
     /// The declared capabilities, when available on the opened port.
@@ -348,6 +351,106 @@ pub trait StorageFileWriter: Send {
     fn abort(&mut self) -> StorageFuture<'_, ()>;
 }
 
+/// Bind an opened reader to its requested byte range. A malformed chunk
+/// retires the reader immediately. Repeated EOF never re-enters the backend.
+pub fn checked_reader(
+    reader: Box<dyn StorageFileReader>,
+    range: ReadRange,
+) -> Box<dyn StorageFileReader> {
+    Box::new(CheckedReader {
+        reader: Some(reader),
+        progress: ReadProgress::new(range),
+        eof: false,
+    })
+}
+
+struct CheckedReader {
+    reader: Option<Box<dyn StorageFileReader>>,
+    progress: ReadProgress,
+    eof: bool,
+}
+
+impl StorageFileReader for CheckedReader {
+    fn next_chunk(&mut self) -> StorageFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async move {
+            if self.eof {
+                return Ok(None);
+            }
+            let reader = self.reader.as_mut().ok_or_else(|| {
+                StorageError::without_effects(
+                    Operation::Read,
+                    Failure::Backend(BackendFailure::Closed),
+                    None,
+                )
+            })?;
+            let Some(bytes) = reader.next_chunk().await? else {
+                self.eof = true;
+                self.reader = None;
+                return Ok(None);
+            };
+            if let Err(cause) = self.progress.accept(&bytes) {
+                self.reader = None;
+                return Err(StorageError::without_effects(
+                    Operation::Read,
+                    Failure::Contract(cause),
+                    None,
+                ));
+            }
+            Ok(Some(bytes))
+        })
+    }
+}
+
+/// Bind commit metadata to the canonical destination before the resolver
+/// releases the lookup. Staging, cancellation and cleanup stay with the writer.
+pub fn checked_writer(
+    writer: Box<dyn StorageFileWriter>,
+    path: StoragePath,
+) -> Box<dyn StorageFileWriter> {
+    Box::new(CheckedWriter {
+        writer: Some(writer),
+        expected: EntryExpectation::for_write(path),
+    })
+}
+
+struct CheckedWriter {
+    writer: Option<Box<dyn StorageFileWriter>>,
+    expected: EntryExpectation,
+}
+
+fn closed_writer() -> StorageError {
+    StorageError::without_effects(
+        Operation::Write,
+        Failure::Backend(BackendFailure::Closed),
+        None,
+    )
+}
+
+impl StorageFileWriter for CheckedWriter {
+    fn write_chunk<'a>(&'a mut self, data: &'a [u8]) -> StorageFuture<'a, ()> {
+        match &mut self.writer {
+            Some(writer) => writer.write_chunk(data),
+            None => Box::pin(async { Err(closed_writer()) }),
+        }
+    }
+    fn commit(&mut self) -> StorageFuture<'_, Entry> {
+        Box::pin(async move {
+            // Take ownership on first poll so cancellation or a malformed
+            // success cannot cause a second publication attempt.
+            let mut writer = self.writer.take().ok_or_else(closed_writer)?;
+            let entry = writer.commit().await?;
+            self.expected.validate(&entry)?;
+            Ok(entry)
+        })
+    }
+    fn abort(&mut self) -> StorageFuture<'_, ()> {
+        Box::pin(async move {
+            let mut writer = self.writer.take().ok_or_else(closed_writer)?;
+            writer.abort().await
+        })
+    }
+}
+
 fn unsupported<T: Send + 'static>(operation: Operation) -> StorageFuture<'static, T> {
     Box::pin(async move {
         Err(StorageError::without_effects(
@@ -358,18 +461,17 @@ fn unsupported<T: Send + 'static>(operation: Operation) -> StorageFuture<'static
     })
 }
 
-/// Check the attribute interface, access levels and mutation binding guarantee
-/// against the driver declaration.
+/// Compare the complete declaration when supplied by the port. Always check
+/// the actual attribute interface and the mutation binding guarantee.
 /// No instance capability negotiation or backend probing is performed.
 pub fn validate_storage_extensions(
     declared: Capabilities,
     storage: &dyn Storage,
 ) -> Result<(), crate::application::driver_error::LifecycleError> {
-    let declared_attributes = match (declared.permissions(), declared.xattrs()) {
-        (AttributeSupport::None, AttributeSupport::None) => None,
-        support => Some(support),
-    };
-    if declared_attributes != storage.attributes().map(StorageAttributes::support)
+    if storage
+        .storage_capabilities()
+        .is_some_and(|actual| actual != declared)
+        || declared.attributes() != storage.attributes().map(StorageAttributes::support)
         || declared.mutation_binding() != storage.mutation_binding()
     {
         return Err(crate::application::driver_error::LifecycleError::new(

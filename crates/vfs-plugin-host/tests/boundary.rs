@@ -268,7 +268,7 @@ async fn forged_rename_response_leaves_the_outcome_unknown_without_replay() -> R
     assert_eq!(error.operation(), Operation::Rename);
     assert_eq!(
         error.failure(),
-        Failure::Contract(ContractViolation::InvalidResponse)
+        Failure::Contract(ContractViolation::InvalidEntry)
     );
     assert_eq!(error.outcome(), MutationOutcome::Unknown);
     assert_eq!(peer.renames.load(Ordering::Relaxed), 1);
@@ -334,7 +334,7 @@ async fn empty_non_eof_chunks_close_the_read_session() -> Result {
             .err()
             .ok_or("invalid chunk")?
             .failure(),
-        Failure::Contract(ContractViolation::InvalidResponse)
+        Failure::Contract(ContractViolation::InvalidStream)
     );
     assert_eq!(
         reader.next_chunk().await.err().ok_or("closed")?.failure(),

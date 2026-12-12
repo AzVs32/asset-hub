@@ -541,3 +541,53 @@ fn a_full_page_requires_an_explicit_choice_between_final_and_continuing() -> Res
     assert!(empty.continuation().is_none());
     Ok(())
 }
+
+#[test]
+fn borrowed_names_are_exact_and_owned_conversions_reuse_strings() -> Result {
+    let path = StoragePath::parse("é/report")?;
+    assert_eq!(path.split_name(), Some(("é", "report")));
+    assert_eq!(path.file_name(), Some("report"));
+    assert_eq!(path.components().rev().collect::<Vec<_>>(), ["report", "é"]);
+    assert_eq!(StoragePath::root().components().count(), 0);
+    assert_eq!(StoragePath::root().split_name(), None);
+    assert_eq!(StoragePath::parse("a")?.split_name(), Some(("", "a")));
+    assert!(BTreeSet::from([path]).contains("é/report"));
+    assert!(!HashSet::from([EntryName::parse("é")?]).contains("e\u{301}"));
+    let owned = String::from("user.key");
+    let ptr = owned.as_ptr();
+    let key = XattrName::try_from(owned)?;
+    assert_eq!(key, "user.key".parse::<XattrName>()?);
+    assert_eq!(key.to_string(), "user.key");
+    let recovered = String::from(key);
+    assert_eq!(recovered.as_ptr(), ptr);
+    assert_eq!(
+        XattrName::try_from(String::from("a\0b")),
+        Err(XattrNameError::Nul)
+    );
+    Ok(())
+}
+
+#[test]
+fn consuming_a_listing_preserves_cursor_validation_and_owned_fields() -> Result {
+    let path = StoragePath::parse("dir")?;
+    let selected =
+        DirectorySelection::from_lookup(path.clone(), DirectoryIdentity::from_bytes([5; 16]));
+    let cursor = DirectoryCursor::from_checkpoint(selected.clone(), EntryName::parse("after")?)?;
+    let request = ListRequest::continuing(cursor.clone(), PageSize::DEFAULT);
+    let replaced =
+        DirectorySelection::from_lookup(path.clone(), DirectoryIdentity::from_bytes([6; 16]));
+    assert_eq!(
+        request.clone().into_bound(replaced),
+        Err(ListBindingError::CursorSelectionMismatch)
+    );
+    assert_eq!(
+        request.check_target(EntryType::file(None)),
+        Err(Rejection::NotDirectory)
+    );
+    let bound = request.bind_selection(selected.clone())?;
+    assert_eq!(request.into_bound(selected.clone())?, bound);
+    let (query, selection) = bound.into_parts();
+    assert_eq!(selection, selected);
+    assert_eq!(query.into_parts(), (path, Some(cursor), PageSize::DEFAULT));
+    Ok(())
+}

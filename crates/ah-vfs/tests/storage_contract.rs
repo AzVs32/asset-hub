@@ -589,3 +589,138 @@ async fn read_only_extension_and_missing_base_operations_reject_mutation() -> Te
     );
     Ok(())
 }
+
+struct MalformedStorage;
+impl Storage for MalformedStorage {
+    fn chunk_size(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN
+    }
+    fn begin_lookup(&self, op: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {
+        Box::pin(async move {
+            let mut lookup = common::TestLookup::new(op, 1);
+            let wrong = Entry::new(StoragePath::root(), EntryType::Directory, None)
+                .map_err(|_| failure(op, Failure::Contract(ContractViolation::InvalidEntry)))?;
+            lookup.response = Some(wrong.clone());
+            lookup.write = Some(Box::new(move || Box::new(MalformedWriter(wrong.clone()))));
+            lookup.read = Some(Box::new(|| Box::new(OverlongReader)));
+            Ok(Box::new(lookup) as Box<dyn OperationLookup>)
+        })
+    }
+}
+
+struct MalformedWriter(Entry);
+impl StorageFileWriter for MalformedWriter {
+    fn write_chunk<'a>(&'a mut self, _: &'a [u8]) -> StorageFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn commit(&mut self) -> StorageFuture<'_, Entry> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+    fn abort(&mut self) -> StorageFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct OverlongReader;
+impl StorageFileReader for OverlongReader {
+    fn next_chunk(&mut self) -> StorageFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async { Ok(Some(vec![1, 2])) })
+    }
+}
+
+#[tokio::test]
+async fn virtual_paths_do_not_mask_malformed_native_results() -> TestResult {
+    use ah_vfs::application::dto::MoveEntryRequest;
+    use ah_vfs_storage::{MutationOutcome, RenameMode, RenameSupport};
+    let caps = Capabilities::default()
+        .with_stat(true)
+        .with_read(ReadSupport::Range)
+        .with_write(WriteSupport::staged(WriteModes::Both, false))
+        .with_rename(RenameSupport::Both);
+    let service = entry_fixture(caps, None, Arc::new(MalformedStorage)).await?;
+    let path = VirtualPath::parse("/file")?;
+    let mut writer = service.write_file(request(false)?).await?;
+    let rename = MoveEntryRequest::new("/file", "/target", RenameMode::Replace)?;
+    for (result, op, outcome) in [
+        (
+            service.stat_entry(&path).await,
+            Operation::Stat,
+            MutationOutcome::Unchanged,
+        ),
+        (
+            service.move_entry(rename).await,
+            Operation::Rename,
+            MutationOutcome::Unknown,
+        ),
+        (
+            writer.commit().await,
+            Operation::Write,
+            MutationOutcome::Unknown,
+        ),
+    ] {
+        let error = result.err().ok_or("invalid response accepted")?;
+        let error = error.storage_error().ok_or("expected storage error")?;
+        assert_eq!(error.operation(), op);
+        assert_eq!(
+            error.failure(),
+            Failure::Contract(ContractViolation::InvalidEntry)
+        );
+        assert_eq!(error.outcome(), outcome);
+    }
+    assert!(
+        matches!(writer.commit().await, Err(error) if error.storage_error().is_some_and(|e| e.failure()==Failure::Backend(BackendFailure::Closed)))
+    );
+    let mut reader = service
+        .read_file(ReadFileRequest {
+            path,
+            range: ReadRange::new(0, Some(1))?,
+        })
+        .await?;
+    for expected in [
+        Failure::Contract(ContractViolation::InvalidStream),
+        Failure::Backend(BackendFailure::Closed),
+    ] {
+        let error = reader
+            .next_chunk()
+            .await
+            .err()
+            .ok_or("accepted invalid chunk")?;
+        assert_eq!(
+            error
+                .storage_error()
+                .ok_or("expected storage error")?
+                .failure(),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn opened_storage_cannot_silently_change_one_publication_guarantee() -> TestResult {
+    use ah_vfs_storage::Publication;
+    struct Declared(Capabilities);
+    impl Storage for Declared {
+        fn chunk_size(&self) -> NonZeroUsize {
+            NonZeroUsize::MIN
+        }
+        fn storage_capabilities(&self) -> Option<Capabilities> {
+            Some(self.0)
+        }
+    }
+    let declared = Capabilities::default()
+        .with_mutation_binding(MutationBinding::FinalSlotAtomic)
+        .with_write(WriteSupport::staged(WriteModes::Both, true));
+    let storage = Declared(declared);
+    assert_eq!(storage.mutation_binding(), MutationBinding::FinalSlotAtomic);
+    validate_storage_extensions(declared, &storage)?;
+    let weaker = Declared(declared.with_write(WriteSupport::per_mode(
+        Some(Publication::Atomic),
+        Some(Publication::Staged),
+    )));
+    let error = validate_storage_extensions(declared, &weaker)
+        .err()
+        .ok_or("accepted inconsistent declarations")?;
+    assert_eq!(error.failure(), LifecycleFailure::InvalidDeclaration);
+    Ok(())
+}

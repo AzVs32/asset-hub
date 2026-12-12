@@ -102,9 +102,9 @@ impl GrpcTransport {
             LifecycleError::with_source(
                 match error {
                     p::CodecError::TooLarge => LifecycleFailure::CapacityExceeded,
-                    p::CodecError::InvalidData | p::CodecError::Decode(_) => {
-                        LifecycleFailure::InvalidRequest
-                    }
+                    p::CodecError::InvalidPayload(_)
+                    | p::CodecError::InvalidData
+                    | p::CodecError::Decode(_) => LifecycleFailure::InvalidRequest,
                 },
                 error,
             )
@@ -185,7 +185,7 @@ fn decode(reply: wire::Reply, op: &Op) -> Result<p::Reply, DriverError> {
         .map_err(|source| {
             c::call_error(
                 op,
-                Failure::Contract(ContractViolation::InvalidResponse),
+                Failure::Contract(source.response_violation()),
                 true,
                 Some(Box::new(source)),
             )

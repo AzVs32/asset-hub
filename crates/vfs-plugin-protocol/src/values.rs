@@ -3,7 +3,7 @@ use crate as p;
 use ah_vfs_storage::{
     AttributeSupport, Capabilities, ContractViolation, DirectorySupport, Entry, EntryError,
     EntryType, MutationBinding, PathError, Publication, ReadSupport, RenameMode, RenameSupport,
-    StoragePath, WriteMode, WriteModes, WriteSupport,
+    StoragePath, WriteMode, WriteSupport,
 };
 use std::{
     collections::BTreeSet,
@@ -13,6 +13,7 @@ use std::{
 pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
     let mut names = Vec::new();
     let write = c.write();
+    let mixed = matches!(write, WriteSupport::Mixed { .. });
     for (enabled, name) in [
         (c.stat(), p::Capability::Stat),
         (c.list(), p::Capability::List),
@@ -29,7 +30,7 @@ pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
             p::Capability::WriteNew,
         ),
         (
-            write.supports(WriteMode::Replace, Publication::Staged),
+            write.supports(WriteMode::CreateOrReplace, Publication::Staged),
             p::Capability::WriteReplace,
         ),
         (
@@ -41,6 +42,14 @@ pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
                 }
             ),
             p::Capability::AtomicPublish,
+        ),
+        (
+            mixed && write.supports(WriteMode::CreateNew, Publication::Atomic),
+            p::Capability::AtomicWriteNew,
+        ),
+        (
+            mixed && write.supports(WriteMode::CreateOrReplace, Publication::Atomic),
+            p::Capability::AtomicWriteReplace,
         ),
         (
             c.rename().supports(RenameMode::NoReplace),
@@ -91,13 +100,25 @@ pub fn decode_capabilities(names: &[i32]) -> Result<Capabilities, ContractViolat
         return Err(ContractViolation::InvalidDeclaration);
     }
     let atomic = has(C::AtomicPublish);
-    let write = match (has(C::WriteNew), has(C::WriteReplace)) {
-        (true, true) => WriteSupport::staged(WriteModes::Both, atomic),
-        (true, false) => WriteSupport::staged(WriteModes::CreateNew, atomic),
-        (false, true) => WriteSupport::staged(WriteModes::Replace, atomic),
-        (false, false) if !atomic => WriteSupport::None,
-        _ => return Err(ContractViolation::InvalidDeclaration),
+    let new_atomic = has(C::AtomicWriteNew);
+    let replace_atomic = has(C::AtomicWriteReplace);
+    if (atomic && (new_atomic || replace_atomic || !(has(C::WriteNew) || has(C::WriteReplace))))
+        || (new_atomic && !has(C::WriteNew))
+        || (replace_atomic && !has(C::WriteReplace))
+    {
+        return Err(ContractViolation::InvalidDeclaration);
+    }
+    let publication = |mode, specific| {
+        has(mode).then_some(if atomic || specific {
+            Publication::Atomic
+        } else {
+            Publication::Staged
+        })
     };
+    let write = WriteSupport::per_mode(
+        publication(C::WriteNew, new_atomic),
+        publication(C::WriteReplace, replace_atomic),
+    );
     let create = has(C::CreateDir);
     let persistent = has(C::EmptyDirs);
     let directories = if has(C::Hierarchical) {
@@ -229,7 +250,7 @@ pub fn decode_entry(entry: p::Entry) -> Result<Entry, EntryValueError> {
         .map(|time| decode_time(time.seconds, time.nanos))
         .transpose()?;
     Ok(Entry::new(
-        StoragePath::parse(&entry.path)?,
+        StoragePath::try_from(entry.path)?,
         kind,
         modified,
     )?)

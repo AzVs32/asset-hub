@@ -151,7 +151,9 @@ impl State {
                 op,
                 match error {
                     p::CodecError::TooLarge => Failure::Rejected(Rejection::LimitExceeded),
-                    p::CodecError::InvalidData | p::CodecError::Decode(_) => {
+                    p::CodecError::InvalidPayload(_)
+                    | p::CodecError::InvalidData
+                    | p::CodecError::Decode(_) => {
                         Failure::Contract(ContractViolation::InvalidResponse)
                     }
                 },
@@ -195,7 +197,7 @@ impl State {
                 self.faulted = true;
                 c::call_error(
                     op,
-                    Failure::Contract(ContractViolation::InvalidResponse),
+                    Failure::Contract(source.response_violation()),
                     true,
                     Some(Box::new(source)),
                 )

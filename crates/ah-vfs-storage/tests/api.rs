@@ -20,8 +20,8 @@ fn defaults_produce_valid_minimal_values() -> Result {
     let page = DirectoryPage::new(&bound, vec![], false)?;
     assert!(page.continuation().is_none());
     let write = WriteSupport::staged(WriteModes::Both, false);
-    assert!(write.supports(WriteMode::Replace, Publication::Staged));
-    assert!(!write.supports(WriteMode::Replace, Publication::Atomic));
+    assert!(write.supports(WriteMode::CreateOrReplace, Publication::Staged));
+    assert!(!write.supports(WriteMode::CreateOrReplace, Publication::Atomic));
     for support in [
         DirectorySupport::hierarchical(false, false),
         DirectorySupport::prefix(false, false),

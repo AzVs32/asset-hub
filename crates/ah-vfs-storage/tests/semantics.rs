@@ -157,11 +157,15 @@ fn declarations_remain_infallible_and_immutable_when_composed() {
 }
 #[test]
 fn write_admission_checks_modes_and_atomicity_before_side_effects() -> Result {
-    for modes in [WriteModes::CreateNew, WriteModes::Replace, WriteModes::Both] {
+    for modes in [
+        WriteModes::CreateNew,
+        WriteModes::CreateOrReplace,
+        WriteModes::Both,
+    ] {
         for atomic_publish in [false, true] {
             let capabilities =
                 Capabilities::default().with_write(WriteSupport::staged(modes, atomic_publish));
-            for mode in [WriteMode::CreateNew, WriteMode::Replace] {
+            for mode in [WriteMode::CreateNew, WriteMode::CreateOrReplace] {
                 for publication in [Publication::Staged, Publication::Atomic] {
                     let request =
                         WriteRequest::new(StoragePath::parse("file")?, mode, publication)?;
@@ -169,7 +173,7 @@ fn write_admission_checks_modes_and_atomicity_before_side_effects() -> Result {
                         || matches!(
                             (modes, mode),
                             (WriteModes::CreateNew, WriteMode::CreateNew)
-                                | (WriteModes::Replace, WriteMode::Replace)
+                                | (WriteModes::CreateOrReplace, WriteMode::CreateOrReplace)
                         );
                     let expected =
                         mode_supported && (publication == Publication::Staged || atomic_publish);
@@ -379,7 +383,11 @@ fn canonical_target_checks_preserve_rejection_precedence() -> Result {
     let directory = EntryType::Directory;
     let read = ReadRequest::new(address.clone(), ReadRange::FULL);
     let create = WriteRequest::new(address.clone(), WriteMode::CreateNew, Publication::Atomic)?;
-    let replace = WriteRequest::new(address.clone(), WriteMode::Replace, Publication::Atomic)?;
+    let replace = WriteRequest::new(
+        address.clone(),
+        WriteMode::CreateOrReplace,
+        Publication::Atomic,
+    )?;
     let mkdir = CreateDirectoryRequest::new(address.clone())?;
     let unlink = RemoveRequest::new(address.clone(), RemoveKind::NonDirectory)?;
     let rmdir = RemoveRequest::new(address.clone(), RemoveKind::EmptyDirectory)?;
@@ -435,6 +443,121 @@ fn canonical_target_checks_preserve_rejection_precedence() -> Result {
         rename
             .decide_destination(directory, RenameDestination::Missing)
             .is_ok()
+    );
+    Ok(())
+}
+
+#[test]
+fn entry_responses_match_the_selected_address_and_guaranteed_kind() -> Result {
+    let path = StoragePath::parse("target")?;
+    let file = Entry::new(path.clone(), EntryType::file(Some(1)), None)?;
+    let resized = Entry::new(path.clone(), EntryType::file(Some(9)), None)?;
+    let directory = Entry::new(path.clone(), EntryType::Directory, None)?;
+    let wrong = Entry::new(StoragePath::parse("other")?, EntryType::file(None), None)?;
+    let stat = EntryExpectation::for_stat(&file);
+    stat.validate(&resized)?;
+    let atomic = EntryExpectation::for_rename(
+        path.clone(),
+        file.entry_type(),
+        MutationBinding::FinalSlotAtomic,
+    );
+    let pinned = EntryExpectation::for_rename(
+        path.clone(),
+        file.entry_type(),
+        MutationBinding::ParentPinned,
+    );
+    atomic.validate(&resized)?;
+    pinned.validate(&directory)?;
+    let commit = EntryExpectation::for_write(path.clone());
+    commit.validate(&file)?;
+    let create = EntryExpectation::for_directory(path);
+    create.validate(&directory)?;
+    for (expected, invalid, op, outcome) in [
+        (&stat, &wrong, Operation::Stat, MutationOutcome::Unchanged),
+        (
+            &stat,
+            &directory,
+            Operation::Stat,
+            MutationOutcome::Unchanged,
+        ),
+        (
+            &create,
+            &file,
+            Operation::CreateDirectory,
+            MutationOutcome::Unknown,
+        ),
+        (
+            &atomic,
+            &directory,
+            Operation::Rename,
+            MutationOutcome::Unknown,
+        ),
+        (&pinned, &wrong, Operation::Rename, MutationOutcome::Unknown),
+        (&commit, &wrong, Operation::Write, MutationOutcome::Unknown),
+        (
+            &commit,
+            &directory,
+            Operation::Write,
+            MutationOutcome::Unknown,
+        ),
+    ] {
+        let error = expected
+            .validate(invalid)
+            .err()
+            .ok_or("accepted invalid entry")?;
+        assert_eq!(error.operation(), op);
+        assert_eq!(
+            error.failure(),
+            Failure::Contract(ContractViolation::InvalidEntry)
+        );
+        assert_eq!(error.outcome(), outcome);
+    }
+    Ok(())
+}
+
+#[test]
+fn read_progress_counts_the_entire_range_and_rejects_empty_chunks() -> Result {
+    let mut progress = ReadProgress::new(ReadRange::new(10, Some(3))?);
+    progress.accept(&[1, 2])?;
+    assert_eq!(
+        progress.accept(&[3, 4]),
+        Err(ContractViolation::InvalidStream)
+    );
+    progress.accept(&[3])?;
+    assert_eq!(progress.accept(&[4]), Err(ContractViolation::InvalidStream));
+    assert_eq!(
+        ReadProgress::new(ReadRange::FULL).accept(&[]),
+        Err(ContractViolation::InvalidStream)
+    );
+    Ok(())
+}
+
+#[test]
+fn attribute_checks_use_the_original_request_budget_and_result_shape() -> Result {
+    use std::num::NonZeroUsize;
+    let two = NonZeroUsize::new(2).ok_or("nonzero limit")?;
+    let name = XattrName::parse("x")?;
+    let names = AttributeResult::Names(XattrList::new(vec![name.clone()], two)?);
+    let value = AttributeResult::Value(vec![0, 255]);
+    let permissions = AttributeResult::Permissions(Permissions::new(0o640)?);
+    let invalid = Err(ContractViolation::InvalidAttributes);
+    for (action, result) in [
+        (AttributeAction::GetPermissions, permissions),
+        (AttributeAction::list_xattrs(two), names.clone()),
+        (AttributeAction::get_xattr(name.clone(), two), value.clone()),
+        (AttributeAction::RemoveXattr(name), AttributeResult::Unit),
+    ] {
+        action.expectation().validate(&result)?;
+        let other = if result == value { &names } else { &value };
+        assert_eq!(action.expectation().validate(other), invalid);
+    }
+    assert_eq!(
+        AttributeExpectation::Value(NonZeroUsize::MIN).validate(&value),
+        invalid
+    );
+    assert_eq!(
+        AttributeExpectation::Names(NonZeroUsize::MIN).validate(&names),
+        invalid
     );
     Ok(())
 }

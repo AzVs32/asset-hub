@@ -360,7 +360,7 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 StoragePath::parse("file")?.to_rooted_expr(),
-                WriteMode::Replace,
+                WriteMode::CreateOrReplace,
                 ah_vfs_storage::Publication::Atomic,
             ),
             Default::default(),

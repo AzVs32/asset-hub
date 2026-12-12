@@ -478,7 +478,8 @@ impl Client {
                 continue;
             }
             let name = metadata.entry.path().name().ok_or_else(invalid)?;
-            if metadata.entry.path().parent().as_ref() != Some(selection.address())
+            if metadata.entry.path().split_name().map(|(parent, _)| parent)
+                != Some(selection.address().as_str())
                 || !seen.insert(name.clone())
             {
                 return Err(invalid());

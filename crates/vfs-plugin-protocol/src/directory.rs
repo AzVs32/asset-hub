@@ -17,7 +17,7 @@ pub fn encode_selection(selection: &d::DirectorySelection) -> DirectorySelection
 pub fn decode_selection(
     value: DirectorySelection,
 ) -> Result<d::DirectorySelection, d::ContractViolation> {
-    let address = d::StoragePath::parse(&value.address).map_err(|_| INVALID)?;
+    let address = d::StoragePath::try_from(value.address).map_err(|_| INVALID)?;
     let identity = value.identity.as_slice().try_into().map_err(|_| INVALID)?;
     Ok(d::DirectorySelection::from_lookup(
         address,
@@ -86,7 +86,7 @@ pub fn encode_page(value: d::DirectoryPage) -> Result<Reply, d::ContractViolatio
             .map_err(|_| INVALID)?;
     }
     let completion = match next {
-        Some(name) => page::Completion::After(name.as_str().into()),
+        Some(name) => page::Completion::After(name.into()),
         None => page::Completion::End(Empty {}),
     };
     Ok(Reply {
@@ -112,7 +112,7 @@ pub fn decode_page(
     }
     let next = match value.completion.ok_or(INVALID)? {
         page::Completion::End(_) => None,
-        page::Completion::After(name) => Some(d::EntryName::parse(&name).map_err(|_| INVALID)?),
+        page::Completion::After(name) => Some(d::EntryName::try_from(name).map_err(|_| INVALID)?),
     };
     let mut entries = Vec::new();
     while !data.is_empty() {

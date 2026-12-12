@@ -132,11 +132,11 @@ mod storage;
 
 pub use driver::{Driver, DriverFuture};
 pub use mount_repository::{MountRepository, MountRepositoryFuture};
-pub use storage::validate_storage_extensions;
 pub use storage::{
     BoundLink, EntrySlot, LookupScope, ObservedEntry, OperationLookup, Storage, StorageFileReader,
     StorageFileWriter, StorageFuture,
 };
+pub use storage::{checked_reader, checked_writer, validate_storage_extensions};
 
 mod storage_attributes;
 pub use storage_attributes::StorageAttributes;

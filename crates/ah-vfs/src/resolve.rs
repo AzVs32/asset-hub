@@ -43,7 +43,7 @@ pub mod policy;
 
 use crate::application::port::{
     BoundLink, EntrySlot, ObservedEntry, OperationLookup, Storage, StorageFileReader,
-    StorageFileWriter, StorageFuture,
+    StorageFileWriter, StorageFuture, checked_reader, checked_writer,
 };
 use ah_vfs_storage::{
     AttributeAction, AttributeRequest, AttributeResult, CreateDirectoryRequest, DirectorySelection,
@@ -51,8 +51,8 @@ use ah_vfs_storage::{
     StatRequest, WriteRequest,
 };
 use ah_vfs_storage::{
-    ContractViolation, Entry, EntryName, EntryType, Failure, LinkTarget, MAX_PATH_BYTES,
-    MutationOutcome, NameError, Operation, Rejection, StorageError, StoragePath,
+    ContractViolation, Entry, EntryExpectation, EntryName, EntryType, Failure, LinkTarget,
+    MAX_PATH_BYTES, MutationOutcome, NameError, Operation, Rejection, StorageError, StoragePath,
 };
 use operand::{
     CreateDirectoryOperand, ListOperand, ReadOperand, RemoveOperand, RenameOperand, StatOperand,
@@ -261,9 +261,11 @@ pub(crate) async fn stat(
     let (backend, resolved) = resolve_one(storage, op, operand.lookup(), context).await?;
     let entry = resolved.require_entry(op)?;
     let request = StatRequest::new(entry.observed.entry().path().clone());
-    backend
+    let result = backend
         .execute_stat(entry.slot(), &entry.observed, request)
-        .await
+        .await?;
+    EntryExpectation::for_stat(entry.observed.entry()).validate(&result)?;
+    Ok(result)
 }
 
 pub(crate) async fn read(
@@ -283,7 +285,10 @@ pub(crate) async fn read(
     request
         .check_target(entry.observed.entry().entry_type())
         .map_err(|reason| lookup_error(op, Failure::Rejected(reason)))?;
-    backend.execute_read(entry.require_slot(op)?, request).await
+    let reader = backend
+        .execute_read(entry.require_slot(op)?, request)
+        .await?;
+    Ok(checked_reader(reader, operand.range()))
 }
 
 pub(crate) async fn write(
@@ -330,7 +335,8 @@ pub(crate) async fn write(
     request
         .check_target(slot.entry.map(|entry| entry.entry().entry_type()))
         .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
-    backend.execute_write(slot, request).await
+    let writer = backend.execute_write(slot, request).await?;
+    Ok(checked_writer(writer, address.clone()))
 }
 
 pub(crate) async fn create_directory(
@@ -425,9 +431,13 @@ pub(crate) async fn rename(
         name: &name,
         entry: observed.as_ref().map(|entry| &entry.observed),
     };
-    backend
+    let expected =
+        EntryExpectation::for_rename(address, entry.entry_type(), storage.mutation_binding());
+    let result = backend
         .execute_rename(selected.require_slot(op)?, destination_slot, request)
-        .await
+        .await?;
+    expected.validate(&result)?;
+    Ok(result)
 }
 
 pub(crate) async fn select_directory(
@@ -570,15 +580,7 @@ impl LookupPort for HostLookup<'_> {
             entry: None,
         };
         let observed = self.0.execute_create_directory(slot, request).await?;
-        if observed.entry().path() != &address
-            || observed.entry().entry_type() != EntryType::Directory
-        {
-            return Err(StorageError::after_dispatch(
-                op,
-                Failure::Contract(ContractViolation::InvalidEntry),
-                None,
-            ));
-        }
+        EntryExpectation::for_directory(address).validate(observed.entry())?;
         Ok(HostEntry {
             observed,
             slot: Some(ObservedSlot {
