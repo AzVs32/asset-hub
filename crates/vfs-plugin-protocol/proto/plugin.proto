@@ -1,5 +1,5 @@
 syntax = "proto3";
-package assethub.vfs.v15;
+package assethub.vfs.v16;
 
 // The sole plugin message schema, shared by gRPC and the WASM call export.
 // Request/Reply control fields are limited to 1 MiB, data to 8 MiB. Missing
@@ -27,13 +27,17 @@ message JsonValue {
 enum Capability {
   CAPABILITY_UNSPECIFIED = 0; CAPABILITY_STAT = 1; CAPABILITY_LIST = 2;
   CAPABILITY_READ = 3; CAPABILITY_RANGE_READ = 4;
-  CAPABILITY_WRITE_NEW = 5; CAPABILITY_WRITE_REPLACE = 6; CAPABILITY_ATOMIC_PUBLISH = 7;
   CAPABILITY_HIERARCHICAL = 8; CAPABILITY_PREFIX = 9; CAPABILITY_EMPTY_DIRS = 10;
   CAPABILITY_CREATE_DIR = 11; CAPABILITY_REMOVE = 12;
   CAPABILITY_RENAME_NEW = 13; CAPABILITY_RENAME_REPLACE = 14;
   CAPABILITY_PERMISSIONS_READ = 15; CAPABILITY_PERMISSIONS_WRITE = 16;
   CAPABILITY_XATTRS_READ = 17; CAPABILITY_XATTRS_WRITE = 18;
   CAPABILITY_READ_LINK = 19; CAPABILITY_FINAL_SLOT_ATOMIC = 20;
+  // Each write mode appears at most once, at its strongest publication level.
+  CAPABILITY_CREATE_NEW_STAGED = 23;
+  CAPABILITY_CREATE_NEW_ATOMIC = 24;
+  CAPABILITY_CREATE_OR_REPLACE_STAGED = 25;
+  CAPABILITY_CREATE_OR_REPLACE_ATOMIC = 26;
 }
 enum EntryKind {
   ENTRY_KIND_UNSPECIFIED = 0; ENTRY_KIND_FILE = 1; ENTRY_KIND_DIR = 2;
@@ -93,7 +97,7 @@ message Failure {
   StorageFailure storage = 4;
 }
 message Description {
-  uint32 major = 1; uint32 minor = 2; // This schema uses major 14, minor 0.
+  uint32 major = 1; uint32 minor = 2; // Must match the protocol revision.
   // Feature identifiers: streams.chunked.v1.
   // Unknown required identifiers reject loading; optional ones grant no support.
   repeated string required_features = 3;
@@ -105,7 +109,7 @@ message Description {
   string generation = 7;
   string key = 8; string name = 9; string version = 10;
   bool child_mounts = 11;
-  // Unknown numeric capabilities grant no support. Read modes and dir models
+  // Unknown or duplicate capabilities are invalid. Read modes and dir models
   // are exclusive; writable attributes require their corresponding read flag.
   repeated Capability capabilities = 12;
   Object settings_schema = 13; Object instance_schema = 14;
@@ -199,7 +203,8 @@ message StorageCall {
 // Writes stage a whole file until Commit. Unsupported atomic/mode requests fail
 // before staging. Commit and Abort are terminal, including errors/cancellation;
 // uncertain mutation results are MUTATION_OUTCOME_UNKNOWN and must never be replayed.
-enum WriteMode { WRITE_MODE_UNSPECIFIED = 0; CREATE_NEW = 1; REPLACE = 2; }
+// CREATE_OR_REPLACE creates an absent file or replaces an existing regular file.
+enum WriteMode { WRITE_MODE_UNSPECIFIED = 0; CREATE_NEW = 1; CREATE_OR_REPLACE = 2; }
 enum Publication { PUBLICATION_UNSPECIFIED = 0; STAGED = 1; ATOMIC = 2; }
 // Each WASM storage Store and gRPC storage session opens exactly one Storage,
 // with handle 1. Child handles increase across kinds and are never reused.

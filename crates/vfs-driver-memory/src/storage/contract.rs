@@ -8,6 +8,9 @@ use ah_vfs::application::port::{
     EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader, StorageFileWriter,
     StorageFuture,
 };
+use ah_vfs_storage::adapter::{
+    BoundListRequest, DirectoryIdentity, DirectorySelection, RenameDestination,
+};
 use ah_vfs_storage::*;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry as MapEntry},
@@ -52,7 +55,10 @@ impl MemoryStorage {
             .with_rename(RenameSupport::Both)
             .with_mutation_binding(MutationBinding::FinalSlotAtomic)
             .with_directories(DirectorySupport::hierarchical(true, true))
-            .with_write(WriteSupport::staged(WriteModes::Both, true))
+            .with_write(WriteSupport {
+                create_new: Some(Publication::Atomic),
+                create_or_replace: Some(Publication::Atomic),
+            })
     }
 
     fn lock(&self, operation: Operation) -> Result<MutexGuard<'_, Nodes>, StorageError> {

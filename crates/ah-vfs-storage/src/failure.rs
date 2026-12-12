@@ -6,18 +6,25 @@ use thiserror::Error;
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum Rejection {
+    /// No entry exists at the requested exact address.
     #[error("entry was not found")]
     NotFound,
+    /// The requested slot is already occupied.
     #[error("destination already exists")]
     AlreadyExists,
+    /// The caller lacks access to the selected resource.
     #[error("access is denied")]
     AccessDenied,
+    /// A directory was required.
     #[error("entry is not a directory")]
     NotDirectory,
+    /// The selected directory cannot be used as a non-directory.
     #[error("entry is a directory")]
     IsDirectory,
+    /// The operation requires a regular file.
     #[error("entry is not a regular file")]
     NotRegularFile,
+    /// The selected entry has no symbolic-link target.
     #[error("entry is not a symbolic link")]
     NotSymlink,
     /// One logical entry component or attribute key exceeds the backend's
@@ -35,17 +42,22 @@ pub enum Rejection {
     /// The logical address exceeds its UTF-8 byte bound.
     #[error("path exceeds the logical address limit")]
     PathTooLong,
+    /// Only an empty directory can be replaced or removed.
     #[error("directory is not empty")]
     DirectoryNotEmpty,
+    /// The operation or requested guarantee is unavailable.
     #[error("requested operation or guarantee is unsupported")]
     Unsupported,
     /// The live namespace no longer agrees with the observations for this attempt.
     #[error("namespace changed after observation")]
     Conflict,
+    /// The requested atomic operation spans devices.
     #[error("operation crosses a device boundary")]
     CrossDevice,
+    /// The selected entry lacks the named attribute.
     #[error("attribute was not found")]
     AttributeNotFound,
+    /// A caller-specified limit would be exceeded.
     #[error("requested size limit would be exceeded")]
     LimitExceeded,
 }
@@ -55,22 +67,29 @@ pub enum Rejection {
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum BackendFailure {
+    /// The backend cannot currently serve the request.
     #[error("backend is unavailable")]
     Unavailable,
+    /// The operation exceeded its deadline.
     #[error("operation deadline expired")]
     TimedOut,
+    /// The attempt was cancelled.
     #[error("operation was cancelled")]
     Cancelled,
+    /// The backend is throttling requests.
     #[error("backend throttled the operation")]
     RateLimited,
+    /// The backend ran out of storage or quota.
     #[error("backend capacity or quota was exhausted")]
     CapacityExceeded,
+    /// Stored contents or metadata are corrupt.
     #[error("stored entry data is corrupt")]
     CorruptData,
     /// An authoritative native directory entry name or attribute key is outside
     /// the logical namespace and cannot be returned as a logical name.
     #[error("backend name cannot be represented losslessly")]
     UnrepresentableName,
+    /// The requested session has already terminated.
     #[error("resource is closed")]
     Closed,
     /// A binding has expired or is outside the current resource scope, or its
@@ -78,6 +97,7 @@ pub enum BackendFailure {
     /// restarting.
     #[error("resource binding is stale")]
     Stale,
+    /// A backend failure outside the specific categories.
     #[error("backend operation failed")]
     Other,
 }
@@ -86,16 +106,22 @@ pub enum BackendFailure {
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum ContractViolation {
+    /// The declared capability combination is inconsistent.
     #[error("adapter declaration is malformed")]
     InvalidDeclaration,
+    /// The reply envelope or result alternative is unexpected.
     #[error("adapter response is malformed or unexpected")]
     InvalidResponse,
+    /// Entry metadata violates the selected address or category.
     #[error("adapter returned invalid entry metadata")]
     InvalidEntry,
+    /// The listing violates its page, cursor or selection constraints.
     #[error("adapter returned an invalid directory page")]
     InvalidPage,
+    /// An attribute response violates its shape or size limit.
     #[error("adapter returned invalid attributes")]
     InvalidAttributes,
+    /// Chunk contents, EOF or total byte count violate the read contract.
     #[error("adapter violated the byte-stream contract")]
     InvalidStream,
     /// The adapter failed to uphold a declared capability, such as atomic
@@ -116,10 +142,13 @@ pub enum Failure {
     /// A valid request disagrees with the backend observation supplied by the caller.
     #[error("request does not match its backend binding")]
     InvalidBinding,
+    /// A request precondition or policy prevented completion.
     #[error("{0}")]
     Rejected(Rejection),
+    /// A backend or resource failure interrupted the attempt.
     #[error("{0}")]
     Backend(BackendFailure),
+    /// An adapter violated the storage contract.
     #[error("{0}")]
     Contract(ContractViolation),
 }

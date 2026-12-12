@@ -49,7 +49,7 @@ pub fn encode_attribute(
             name, max_bytes, ..
         } => StorageOp::GetXattr(super::GetXattr {
             target: Some(target),
-            name: name.as_str().into(),
+            name: name.into(),
             max_bytes: encode_limit(max_bytes, MAX_DATA_BYTES)?,
         }),
         A::SetXattr {
@@ -66,7 +66,7 @@ pub fn encode_attribute(
             return Ok((
                 StorageOp::SetXattr(super::SetXattr {
                     target: Some(target),
-                    name: name.as_str().into(),
+                    name: name.into(),
                     mode: mode.into(),
                 }),
                 value,
@@ -74,7 +74,7 @@ pub fn encode_attribute(
         }
         A::RemoveXattr(name) => StorageOp::RemoveXattr(super::RemoveXattr {
             target: Some(target),
-            name: name.as_str().into(),
+            name: name.into(),
         }),
         _ => return Err(AttributeValueError::Operation),
     };
@@ -99,7 +99,7 @@ pub fn decode_attribute(
         StorageOp::GetXattr(v) => (
             v.target,
             A::get_xattr(
-                d::XattrName::parse(&v.name)?,
+                d::XattrName::try_from(v.name)?,
                 decode_limit(v.max_bytes, MAX_DATA_BYTES)?,
             ),
         ),
@@ -112,10 +112,10 @@ pub fn decode_attribute(
             };
             (
                 v.target,
-                A::set_xattr(d::XattrName::parse(&v.name)?, data, mode),
+                A::set_xattr(d::XattrName::try_from(v.name)?, data, mode),
             )
         }
-        StorageOp::RemoveXattr(v) => (v.target, A::RemoveXattr(d::XattrName::parse(&v.name)?)),
+        StorageOp::RemoveXattr(v) => (v.target, A::RemoveXattr(d::XattrName::try_from(v.name)?)),
         _ => return Err(AttributeValueError::Operation),
     };
     let target = target.ok_or(AttributeValueError::Target)?;
@@ -155,7 +155,7 @@ fn decode_limit(limit: u32, cap: usize) -> Result<NonZeroUsize, AttributeValueEr
 }
 
 pub fn encode_attribute_result(
-    expected: d::AttributeExpectation,
+    expected: d::adapter::AttributeExpectation,
     result: d::AttributeResult,
 ) -> Result<Reply, d::ContractViolation> {
     use d::AttributeResult as A;
@@ -179,8 +179,8 @@ pub fn encode_attribute_result(
             (Value::Names(Empty {}), bytes)
         }
         A::Value(bytes) if bytes.len() <= MAX_DATA_BYTES => (Value::Bytes(Empty {}), bytes),
-        A::Value(_) => return Err(invalid),
         A::Unit => (Value::Unit(Empty {}), vec![]),
+        _ => return Err(invalid),
     };
     Ok(Reply {
         result: Some(value),
@@ -189,10 +189,10 @@ pub fn encode_attribute_result(
 }
 
 pub fn decode_attribute_result(
-    expected: d::AttributeExpectation,
+    expected: d::adapter::AttributeExpectation,
     reply: Reply,
 ) -> Result<d::AttributeResult, AttributeValueError> {
-    use d::{AttributeExpectation as E, AttributeResult as A};
+    use d::{AttributeResult as A, adapter::AttributeExpectation as E};
     let invalid = AttributeValueError::Data;
     match (expected, reply.result) {
         (E::Permissions, Some(Value::Permissions(value))) if reply.data.is_empty() => {

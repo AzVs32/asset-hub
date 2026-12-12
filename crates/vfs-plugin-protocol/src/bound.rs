@@ -96,13 +96,13 @@ pub enum Execution {
 impl Execution {
     pub fn operation(&self) -> d::Operation {
         match self {
-            Self::Stat(..) => d::Operation::Stat,
-            Self::Read(..) => d::Operation::Read,
-            Self::Write(..) => d::Operation::Write,
-            Self::CreateDirectory(..) => d::Operation::CreateDirectory,
-            Self::Remove(..) => d::Operation::Remove,
-            Self::Rename(..) => d::Operation::Rename,
-            Self::SelectDirectory(..) => d::Operation::List,
+            Self::Stat(.., request) => request.operation(),
+            Self::Read(.., request) => request.operation(),
+            Self::Write(.., request) => request.operation(),
+            Self::CreateDirectory(.., request) => request.operation(),
+            Self::Remove(.., request) => request.operation(),
+            Self::Rename(.., request) => request.operation(),
+            Self::SelectDirectory(.., request) => request.operation(),
         }
     }
 }

@@ -31,11 +31,14 @@ fn path(context: &api::ErrorContext, path: &str) -> Result<()> {
         .map_err(|_| context.failure(Failure::Rejected(Rejection::UnsupportedName)))
 }
 fn caps() -> ah_vfs_storage::Capabilities {
-    use ah_vfs_storage::{Capabilities, DirectorySupport, ReadSupport, WriteModes, WriteSupport};
+    use ah_vfs_storage::{Capabilities, DirectorySupport, Publication, ReadSupport, WriteSupport};
     Capabilities::default()
         .with_stat(true)
         .with_read(ReadSupport::Range)
-        .with_write(WriteSupport::staged(WriteModes::Both, true))
+        .with_write(WriteSupport {
+            create_new: Some(Publication::Atomic),
+            create_or_replace: Some(Publication::Atomic),
+        })
         .with_directories(DirectorySupport::prefix(false, false))
         .with_remove(true)
 }
@@ -119,6 +122,10 @@ struct S3Storage {
     client: s3::Client,
 }
 impl GuestStorage for S3Storage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        caps()
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::new(64 * 1024).unwrap_or(NonZeroUsize::MIN)
     }

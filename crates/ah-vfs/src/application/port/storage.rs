@@ -1,10 +1,10 @@
 //! Storage entry operations and file byte streams, independent of plugin transport.
 
-use super::StorageAttributes;
 use ah_vfs_storage::{
-    AttributeRequest, AttributeResult, AttributeSupport, BoundListRequest, Capabilities,
-    CreateDirectoryRequest, DirectoryCursor, DirectoryPage, DirectorySelection, ListRequest,
-    MutationBinding, ReadRequest, RemoveRequest, RenameRequest, StatRequest, WriteRequest,
+    AttributeRequest, AttributeResult, Capabilities, CreateDirectoryRequest, DirectoryCursor,
+    DirectoryPage, ListRequest, ReadRange, ReadRequest, RemoveRequest, RenameRequest, StatRequest,
+    WriteRequest,
+    adapter::{BoundListRequest, DirectorySelection, EntryExpectation, ReadProgress},
 };
 use ah_vfs_storage::{
     BackendFailure, Entry, EntryName, EntryType, LinkTarget, ReadLinkRequest, StoragePath,
@@ -29,21 +29,9 @@ pub trait Storage: Send + Sync {
         false
     }
 
-    /// Present when the driver implements at least one attribute family.
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
-        None
-    }
-
-    /// The mutation binding guarantee this implementation provides. It must
-    /// match the driver's declaration for every opened instance.
-    fn mutation_binding(&self) -> MutationBinding {
-        MutationBinding::ParentPinned
-    }
-
-    /// The declared capabilities, when available on the opened port.
-    fn storage_capabilities(&self) -> Option<Capabilities> {
-        None
-    }
+    /// The complete driver declaration, stable for this handle's lifetime.
+    /// This performs no I/O and must match the capabilities advertised at open.
+    fn capabilities(&self) -> Capabilities;
 
     /// Preferred transfer chunk size, shared by reads and writes. Plugin proxies
     /// cache a validated, bounded value during open; this getter performs no I/O.
@@ -348,6 +336,106 @@ pub trait StorageFileWriter: Send {
     fn abort(&mut self) -> StorageFuture<'_, ()>;
 }
 
+/// Bind an opened reader to its requested byte range. A malformed chunk
+/// retires the reader immediately. Repeated EOF never re-enters the backend.
+pub fn checked_reader(
+    reader: Box<dyn StorageFileReader>,
+    range: ReadRange,
+) -> Box<dyn StorageFileReader> {
+    Box::new(CheckedReader {
+        reader: Some(reader),
+        progress: ReadProgress::new(range),
+        eof: false,
+    })
+}
+
+struct CheckedReader {
+    reader: Option<Box<dyn StorageFileReader>>,
+    progress: ReadProgress,
+    eof: bool,
+}
+
+impl StorageFileReader for CheckedReader {
+    fn next_chunk(&mut self) -> StorageFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async move {
+            if self.eof {
+                return Ok(None);
+            }
+            let reader = self.reader.as_mut().ok_or_else(|| {
+                StorageError::without_effects(
+                    Operation::Read,
+                    Failure::Backend(BackendFailure::Closed),
+                    None,
+                )
+            })?;
+            let Some(bytes) = reader.next_chunk().await? else {
+                self.eof = true;
+                self.reader = None;
+                return Ok(None);
+            };
+            if let Err(cause) = self.progress.accept(&bytes) {
+                self.reader = None;
+                return Err(StorageError::without_effects(
+                    Operation::Read,
+                    Failure::Contract(cause),
+                    None,
+                ));
+            }
+            Ok(Some(bytes))
+        })
+    }
+}
+
+/// Bind commit metadata to the canonical destination before the resolver
+/// releases the lookup. Staging, cancellation and cleanup stay with the writer.
+pub fn checked_writer(
+    writer: Box<dyn StorageFileWriter>,
+    path: StoragePath,
+) -> Box<dyn StorageFileWriter> {
+    Box::new(CheckedWriter {
+        writer: Some(writer),
+        expected: EntryExpectation::for_write(path),
+    })
+}
+
+struct CheckedWriter {
+    writer: Option<Box<dyn StorageFileWriter>>,
+    expected: EntryExpectation,
+}
+
+fn closed_writer() -> StorageError {
+    StorageError::without_effects(
+        Operation::Write,
+        Failure::Backend(BackendFailure::Closed),
+        None,
+    )
+}
+
+impl StorageFileWriter for CheckedWriter {
+    fn write_chunk<'a>(&'a mut self, data: &'a [u8]) -> StorageFuture<'a, ()> {
+        match &mut self.writer {
+            Some(writer) => writer.write_chunk(data),
+            None => Box::pin(async { Err(closed_writer()) }),
+        }
+    }
+    fn commit(&mut self) -> StorageFuture<'_, Entry> {
+        Box::pin(async move {
+            // Take ownership on first poll so cancellation or a malformed
+            // success cannot cause a second publication attempt.
+            let mut writer = self.writer.take().ok_or_else(closed_writer)?;
+            let entry = writer.commit().await?;
+            self.expected.validate(&entry)?;
+            Ok(entry)
+        })
+    }
+    fn abort(&mut self) -> StorageFuture<'_, ()> {
+        Box::pin(async move {
+            let mut writer = self.writer.take().ok_or_else(closed_writer)?;
+            writer.abort().await
+        })
+    }
+}
+
 fn unsupported<T: Send + 'static>(operation: Operation) -> StorageFuture<'static, T> {
     Box::pin(async move {
         Err(StorageError::without_effects(
@@ -358,20 +446,12 @@ fn unsupported<T: Send + 'static>(operation: Operation) -> StorageFuture<'static
     })
 }
 
-/// Check the attribute interface, access levels and mutation binding guarantee
-/// against the driver declaration.
-/// No instance capability negotiation or backend probing is performed.
-pub fn validate_storage_extensions(
+/// Reject an opened instance whose guarantees differ from its driver declaration.
+pub fn validate_storage_capabilities(
     declared: Capabilities,
     storage: &dyn Storage,
 ) -> Result<(), crate::application::driver_error::LifecycleError> {
-    let declared_attributes = match (declared.permissions(), declared.xattrs()) {
-        (AttributeSupport::None, AttributeSupport::None) => None,
-        support => Some(support),
-    };
-    if declared_attributes != storage.attributes().map(StorageAttributes::support)
-        || declared.mutation_binding() != storage.mutation_binding()
-    {
+    if storage.capabilities() != declared {
         return Err(crate::application::driver_error::LifecycleError::new(
             crate::application::driver_error::LifecycleFailure::InvalidDeclaration,
         ));

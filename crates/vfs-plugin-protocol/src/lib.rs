@@ -7,8 +7,69 @@
 //! that decode. The separate directory page decoder checks the requested entry
 //! count and each encoded entry length before decoding the next entry. The
 //! attribute payload decoder also applies the requested byte budget separately.
+//!
+//! # Protocol conversion
+//! Encode storage values explicitly and reconstruct them through validated
+//! constructors. Each supported write mode has one tag specifying its
+//! strongest publication guarantee. An omitted mode is unsupported.
+//!
+//! - **Timestamps.** Represent a present [`std::time::SystemTime`] as signed
+//!   64-bit seconds since the Unix epoch and unsigned nanoseconds in
+//!   `0..1_000_000_000`. Use floor seconds for pre-epoch values (half a
+//!   second before the epoch is `(-1, 500_000_000)`). Check the wire range
+//!   on encode and the host range on decode. Decode with checked epoch
+//!   arithmetic, then verify the original pair is recovered on encode to
+//!   catch platform precision loss. An unrepresentable present timestamp
+//!   fails entry conversion as [`ah_vfs_storage::ContractViolation::InvalidEntry`]. Omission
+//!   represents an absent timestamp. Never clamp, round or omit on failure.
+//! - **Numbers and presence.** Use declared fixed-width integers. For
+//!   `usize` and `NonZeroUsize`, check conversion in both directions and
+//!   validate nonzero, domain bounds and protocol limits separately. Preserve
+//!   absence independently of zero. For example, an absent read length means
+//!   through EOF, while an explicit zero means an empty range. Validate the
+//!   sum of offset and length with [`ah_vfs_storage::ReadRange::new`].
+//! - **Tags and negotiation.** Unknown operations or required semantic tags
+//!   in a request fail before dispatch. A known operation that the executor
+//!   does not support is [`ah_vfs_storage::Rejection::Unsupported`]. Unknown tags in a
+//!   response, including entry kinds, failures or mutation outcomes, are
+//!   invalid responses. Unknown, unspecified, duplicate or conflicting
+//!   storage capabilities are [`ah_vfs_storage::ContractViolation::InvalidDeclaration`].
+//!   Ignore an unknown feature only when it is optional and independent of
+//!   known guarantees. On encode, fail if the negotiated schema cannot
+//!   represent a value. Rust discriminants and display strings are not tags.
+//! - **Addresses.** Decode canonical addresses with [`ah_vfs_storage::StoragePath::parse`].
+//!   The empty address denotes the backend root. Encode [`ah_vfs_storage::LinkTarget`] as opaque bytes.
+//! - **Errors.** A storage failure carries [`ah_vfs_storage::Operation`], the [`ah_vfs_storage::Failure`]
+//!   family and reason, and [`ah_vfs_storage::MutationOutcome`] as independent mandatory
+//!   fields. Check the operation against the correlated request. Reject
+//!   `Unknown` mutation outcome on a read-only operation. Preserve valid
+//!   outcomes explicitly and reconstruct without a remote diagnostic source.
+//!   Encode only the public fields. Error chains and formatted error text
+//!   are local diagnostics. Invalid request fields fail at request decoding.
+//!   An invalid reply is a contract failure, classified by the affected
+//!   response (for example `InvalidPage` or `InvalidAttributes`). Once a
+//!   mutation has been dispatched, an invalid reply leaves its effects
+//!   unknown unless independently established.
+//! - **Collections.** Decode a page with [`ah_vfs_storage::DirectoryPage::from_parts`]
+//!   against an independently established [`ah_vfs_storage::adapter::BoundListRequest`]. Validate the
+//!   reported address, exact identity bytes, entries and explicit end or
+//!   continuation marker before deriving a cursor from the response.
+//!   An incoming continuation must refer to an independently verified
+//!   binding and is subject to authorization on every use. Construct an
+//!   [`ah_vfs_storage::XattrList`] with `XattrList::new` and the original request's byte
+//!   limit. Invalid order, duplicates and excessive sizes fail validation.
+//!   Sorting, deduplication or truncation would conceal an invalid reply.
+//! - **Allocation.** Bound the frame before buffering or decompression and
+//!   independently cap decompressed output. Check declared lengths, element
+//!   counts, aggregate byte budgets and integer arithmetic before allocating
+//!   or copying untrusted fields. Enforce limits during decoding of repeated
+//!   fields with no count prefix. Apply request-specific bounds, such as page
+//!   size and attribute bytes, alongside protocol-wide ceilings. A check
+//!   after a decoder has already materialized an unbounded collection cannot
+//!   enforce its allocation budget.
+//!
 pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/assethub.vfs.v15.rs"));
+    include!(concat!(env!("OUT_DIR"), "/assethub.vfs.v16.rs"));
 }
 pub use wire::*;
 pub use wire::{reply::Result as Value, request::Operation, storage_call::Operation as StorageOp};
@@ -33,7 +94,7 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "
 /// JSON values at application/configuration boundaries, never a wire message.
 pub type JsonObject = std::collections::BTreeMap<String, serde_json::Value>;
 
-pub const PROTOCOL_MAJOR: u32 = 15;
+pub const PROTOCOL_MAJOR: u32 = 16;
 pub const PROTOCOL_MINOR: u32 = 0;
 pub const MAX_CONTROL_BYTES: usize = 1024 * 1024;
 pub const MAX_DATA_BYTES: usize = 8 * 1024 * 1024;
@@ -61,8 +122,7 @@ pub fn description_header(generation: String) -> Description {
     }
 }
 
-/// Selected backward-compatible protocol revision. Minor revisions may add
-/// optional data but cannot change existing operation meanings or encodings.
+/// Validated protocol revision and agreed optional features.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NegotiatedProtocol {
     pub major: u32,
@@ -73,7 +133,7 @@ pub struct NegotiatedProtocol {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum IncompatiblePlugin {
-    MajorVersion,
+    Version,
     RequiredFeature,
     SchemaProfile,
     HostCapabilities(Vec<String>),
@@ -82,7 +142,7 @@ pub enum IncompatiblePlugin {
 impl std::fmt::Display for IncompatiblePlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MajorVersion => f.write_str("incompatible plugin protocol major version"),
+            Self::Version => f.write_str("unexpected plugin protocol revision"),
             Self::RequiredFeature => f.write_str("unsupported required plugin feature"),
             Self::SchemaProfile => f.write_str("unsupported plugin schema profile"),
             Self::HostCapabilities(missing) => {
@@ -117,8 +177,8 @@ pub fn negotiate(
 pub fn negotiate_protocol(
     description: &Description,
 ) -> Result<NegotiatedProtocol, IncompatiblePlugin> {
-    if description.major != PROTOCOL_MAJOR {
-        return Err(IncompatiblePlugin::MajorVersion);
+    if description.major != PROTOCOL_MAJOR || description.minor != PROTOCOL_MINOR {
+        return Err(IncompatiblePlugin::Version);
     }
     if description.required_features.iter().any(|feature| {
         !PROTOCOL_FEATURES.contains(&feature.as_str()) || !description.features.contains(feature)
@@ -130,7 +190,6 @@ pub fn negotiate_protocol(
     }
     Ok(NegotiatedProtocol {
         major: PROTOCOL_MAJOR,
-        // This major defines only minor revision zero.
         minor: PROTOCOL_MINOR,
         features: description
             .features

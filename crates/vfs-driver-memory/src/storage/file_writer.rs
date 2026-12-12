@@ -1,8 +1,8 @@
 use super::{Blob, EntryData, MemoryEntry, Shared, error, metadata_error};
 use ah_vfs::application::port::{StorageFileWriter, StorageFuture};
 use ah_vfs_storage::{
-    BackendFailure, DirectoryIdentity, Entry, Failure, Operation, Rejection, StorageError,
-    StoragePath,
+    BackendFailure, Entry, Failure, Operation, Rejection, StorageError, StoragePath,
+    adapter::DirectoryIdentity,
 };
 use std::{
     sync::{Arc, Weak},

@@ -370,7 +370,7 @@ async fn unsupported_replacement_and_aborted_creation_leave_targets_unchanged() 
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
     assert!(matches!(
-        f.storage.write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), WriteMode::Replace, ah_vfs_storage::Publication::Staged), Default::default()).await,
+        f.storage.write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), WriteMode::CreateOrReplace, ah_vfs_storage::Publication::Staged), Default::default()).await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported)
     ));
     let mut writer = f
@@ -905,7 +905,7 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("leaf")?.to_rooted_expr(), WriteMode::Replace, ah_vfs_storage::Publication::Staged), Default::default())
+            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("leaf")?.to_rooted_expr(), WriteMode::CreateOrReplace, ah_vfs_storage::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported)
     ));

@@ -2,7 +2,7 @@
 
 use crate::domain::namespace::{MountTable, VirtualPath, VirtualPathError};
 use ah_vfs_storage::WriteMode;
-use ah_vfs_storage::{DirectoryCursor, DirectorySelection, Entry, EntryType, PageSize};
+use ah_vfs_storage::{DirectoryCursor, Entry, EntryType, PageSize, adapter::DirectorySelection};
 
 use std::{sync::Arc, time::SystemTime};
 

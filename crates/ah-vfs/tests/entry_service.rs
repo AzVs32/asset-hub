@@ -12,8 +12,8 @@ use ah_vfs::domain::namespace::{ChildMountPolicy, VirtualPath};
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
 use ah_vfs_storage::{
-    BackendFailure, BoundListRequest, DirectoryIdentity, DirectoryPage, DirectorySelection, Entry,
-    EntryType, PageSize, StoragePath,
+    BackendFailure, DirectoryPage, Entry, EntryType, PageSize, StoragePath,
+    adapter::{BoundListRequest, DirectoryIdentity, DirectorySelection},
 };
 
 use std::{
@@ -38,6 +38,11 @@ enum Response {
 struct TestDriver {
     info: DriverInfo,
     response: Response,
+}
+fn test_capabilities() -> ah_vfs_storage::Capabilities {
+    ah_vfs_storage::Capabilities::default()
+        .with_stat(true)
+        .with_list(true)
 }
 struct TestStorage {
     instance: InstanceId,
@@ -76,6 +81,10 @@ fn invalid_metadata(
 }
 
 impl Storage for TestStorage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        test_capabilities()
+    }
+
     fn is_stale(&self) -> bool {
         self.retired.load(Ordering::Relaxed)
     }
@@ -112,7 +121,7 @@ impl Storage for TestStorage {
                     StoragePath::root(),
                     DirectoryIdentity::from_bytes([2; 16]),
                 );
-                let wrong = request.bind_selection(wrong).map_err(|cause| {
+                let wrong = request.into_bound(wrong).map_err(|cause| {
                     StorageError::without_effects(
                         Operation::List,
                         Failure::InvalidBinding,
@@ -129,7 +138,7 @@ impl Storage for TestStorage {
                     bound.selection().address().clone(),
                     bound.size(),
                 )
-                .bind_selection(bound.selection().clone())
+                .into_bound(bound.selection().clone())
                 .map_err(|cause| invalid_metadata(Operation::List, cause))?;
                 &first
             } else {
@@ -163,11 +172,7 @@ async fn services(response: Response) -> TestResult<(EntryService, MountService)
         &mut drivers,
         common::managed(Arc::new(TestDriver {
             info: DriverInfo::builder()
-                .capabilities(
-                    ah_vfs_storage::Capabilities::default()
-                        .with_stat(true)
-                        .with_list(true),
-                )
+                .capabilities(test_capabilities())
                 .key(key.clone())
                 .name("Test".into())
                 .version(semver::Version::new(0, 1, 0))

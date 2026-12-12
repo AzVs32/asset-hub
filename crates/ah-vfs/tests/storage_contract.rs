@@ -13,8 +13,8 @@ use ah_vfs::application::driver_info::DriverInfo;
 use ah_vfs::application::dto::{CreateDirRequest, ReadFileRequest, WriteFileRequest};
 use ah_vfs::application::error::EntryError;
 use ah_vfs::application::port::{
-    DriverFuture, LookupScope, ObservedEntry, OperationLookup, Storage, StorageAttributes,
-    StorageFileReader, StorageFileWriter, StorageFuture, validate_storage_extensions,
+    DriverFuture, LookupScope, ObservedEntry, OperationLookup, Storage, StorageFileReader,
+    StorageFileWriter, StorageFuture, validate_storage_capabilities,
 };
 use ah_vfs::application::service::{EntryService, MountService};
 use ah_vfs::domain::namespace::{ChildMountPolicy, VirtualPath};
@@ -25,8 +25,8 @@ use ah_vfs_storage::{
     Permissions, StoragePath, XattrName,
 };
 use ah_vfs_storage::{
-    AttributeSupport, Capabilities, MutationBinding, ReadRange, ReadSupport, WriteMode, WriteModes,
-    WriteSupport,
+    AttributeSupport, Capabilities, MutationBinding, Publication, ReadRange, ReadSupport,
+    WriteMode, WriteSupport,
 };
 use std::{
     error::Error,
@@ -106,9 +106,14 @@ impl StorageFileWriter for TestWriter {
     }
 }
 struct TestStorage {
+    capabilities: Capabilities,
     calls: Arc<AtomicUsize>,
 }
 impl Storage for TestStorage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        self.capabilities
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::MIN
     }
@@ -167,6 +172,7 @@ async fn fixture(
 ) -> Result<(EntryService, Arc<AtomicUsize>), Box<dyn Error>> {
     let calls = Arc::new(AtomicUsize::new(0));
     let storage = Arc::new(TestStorage {
+        capabilities: declared,
         calls: calls.clone(),
     });
     let service = entry_fixture(declared, open_failure, storage).await?;
@@ -263,7 +269,10 @@ fn attribute_values_reject_invalid_input_without_normalizing_identity() -> TestR
 async fn unsupported_requests_are_rejected_before_backend_side_effects() -> TestResult {
     let caps = Capabilities::default()
         .with_read(ReadSupport::Sequential)
-        .with_write(WriteSupport::staged(WriteModes::CreateNew, false));
+        .with_write(WriteSupport {
+            create_new: Some(Publication::Staged),
+            create_or_replace: None,
+        });
     let (unavailable, _) = fixture(caps, Some(LifecycleFailure::Unavailable)).await?;
     assert!(
         matches!(unavailable.write_file(request(true)?).await, Err(EntryError::Storage(error))
@@ -292,6 +301,34 @@ async fn unsupported_requests_are_rejected_before_backend_side_effects() -> Test
     let mut writer = service.write_file(request(false)?).await?;
     writer.abort().await?;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_entry_operations_take_precedence_over_an_offline_instance() -> TestResult {
+    use ah_vfs::application::dto::{DirQuery, MoveEntryRequest, RemoveEntryRequest};
+    use ah_vfs_storage::{RemoveKind, RenameMode, RenameSupport};
+
+    let caps = Capabilities::default().with_rename(RenameSupport::NoReplace);
+    let (service, _) = fixture(caps, Some(LifecycleFailure::Unavailable)).await?;
+    let path = VirtualPath::parse("/file")?;
+    let remove = RemoveEntryRequest::new("/file", RemoveKind::NonDirectory)?;
+    let rename = MoveEntryRequest::new("/file", "/other", RenameMode::Replace)?;
+    for (operation, result) in [
+        (Operation::Stat, service.stat_entry(&path).await.err()),
+        (Operation::ReadLink, service.read_link(&path).await.err()),
+        (
+            Operation::List,
+            service.list_entries(&path, DirQuery::default()).await.err(),
+        ),
+        (Operation::Remove, service.remove_entry(remove).await.err()),
+        (Operation::Rename, service.move_entry(rename).await.err()),
+    ] {
+        let error = result.ok_or("accepted unsupported operation")?;
+        let failure = error.storage_error().ok_or("opened offline instance")?;
+        assert_eq!(failure.operation(), operation);
+        assert_eq!(failure.failure(), Failure::Rejected(Rejection::Unsupported));
+    }
     Ok(())
 }
 
@@ -345,7 +382,10 @@ async fn invalid_routed_suffix_is_rejected_before_backend_open_or_io() -> TestRe
 async fn opening_streaming_and_committing_keep_domain_error_categories() -> TestResult {
     let caps = Capabilities::default()
         .with_read(ReadSupport::Range)
-        .with_write(WriteSupport::staged(WriteModes::CreateNew, false));
+        .with_write(WriteSupport {
+            create_new: Some(Publication::Staged),
+            create_or_replace: None,
+        });
     let (service, _) = fixture(caps, Some(LifecycleFailure::Unavailable)).await?;
     let path = VirtualPath::parse("/file")?;
     let read = ReadFileRequest {
@@ -376,14 +416,7 @@ async fn opening_streaming_and_committing_keep_domain_error_categories() -> Test
     Ok(())
 }
 
-struct ReadOnlyPermissions;
-impl StorageAttributes for ReadOnlyPermissions {
-    fn support(&self) -> (AttributeSupport, AttributeSupport) {
-        (AttributeSupport::Read, AttributeSupport::None)
-    }
-}
-
-struct PermissionStorage(ReadOnlyPermissions);
+struct PermissionStorage;
 impl Storage for PermissionStorage {
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::MIN
@@ -396,8 +429,8 @@ impl Storage for PermissionStorage {
             Ok(Box::new(PermissionLookup(LookupScope::default())) as Box<dyn OperationLookup>)
         })
     }
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
-        Some(&self.0)
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default().with_permissions(AttributeSupport::Read)
     }
 }
 
@@ -498,8 +531,10 @@ impl Storage for AtomicMutationStorage {
         NonZeroUsize::MIN
     }
 
-    fn mutation_binding(&self) -> MutationBinding {
-        MutationBinding::FinalSlotAtomic
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+            .with_remove(true)
+            .with_mutation_binding(MutationBinding::FinalSlotAtomic)
     }
 }
 
@@ -508,15 +543,16 @@ fn opened_storage_must_match_the_declared_mutation_binding() -> TestResult {
     let parent_pinned = Capabilities::default().with_remove(true);
     let atomic = parent_pinned.with_mutation_binding(MutationBinding::FinalSlotAtomic);
     let default_storage = TestStorage {
+        capabilities: parent_pinned,
         calls: Arc::new(AtomicUsize::new(0)),
     };
-    validate_storage_extensions(parent_pinned, &default_storage)?;
-    validate_storage_extensions(atomic, &AtomicMutationStorage)?;
+    validate_storage_capabilities(parent_pinned, &default_storage)?;
+    validate_storage_capabilities(atomic, &AtomicMutationStorage)?;
     for (declared, storage) in [
         (atomic, &default_storage as &dyn Storage),
         (parent_pinned, &AtomicMutationStorage as &dyn Storage),
     ] {
-        let error = validate_storage_extensions(declared, storage)
+        let error = validate_storage_capabilities(declared, storage)
             .err()
             .ok_or("mismatched mutation binding accepted")?;
         assert_eq!(error.failure(), LifecycleFailure::InvalidDeclaration);
@@ -526,48 +562,49 @@ fn opened_storage_must_match_the_declared_mutation_binding() -> TestResult {
 }
 
 #[test]
-fn attribute_interface_and_access_levels_must_match_the_driver_declaration() -> TestResult {
+fn attribute_access_levels_must_match_the_driver_declaration() -> TestResult {
     let declared = Capabilities::default().with_permissions(AttributeSupport::Read);
-    let supported = PermissionStorage(ReadOnlyPermissions);
-    validate_storage_extensions(declared, &supported)?;
+    let supported = PermissionStorage;
+    validate_storage_capabilities(declared, &supported)?;
     assert!(
-        validate_storage_extensions(
+        validate_storage_capabilities(
             declared.with_permissions(AttributeSupport::ReadWrite),
             &supported,
         )
         .is_err()
     );
     assert!(
-        validate_storage_extensions(declared.with_xattrs(AttributeSupport::Read), &supported,)
+        validate_storage_capabilities(declared.with_xattrs(AttributeSupport::Read), &supported,)
             .is_err()
     );
     let absent = TestStorage {
+        capabilities: Capabilities::default(),
         calls: Arc::new(AtomicUsize::new(0)),
     };
-    let missing = validate_storage_extensions(declared, &absent)
+    let missing = validate_storage_capabilities(declared, &absent)
         .err()
-        .ok_or("missing declared interface")?;
+        .ok_or("missing declared capabilities")?;
     assert_eq!(
         missing.failure(),
         ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
-    let unexpected = validate_storage_extensions(Capabilities::default(), &supported)
+    let unexpected = validate_storage_capabilities(Capabilities::default(), &supported)
         .err()
-        .ok_or("unexpected interface")?;
+        .ok_or("unexpected capabilities")?;
     assert_eq!(
         unexpected.failure(),
         ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
     let xattrs = Capabilities::default().with_xattrs(AttributeSupport::Read);
     assert!(
-        matches!(validate_storage_extensions(xattrs, &absent), Err(error) if error.failure() == ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration)
+        matches!(validate_storage_capabilities(xattrs, &absent), Err(error) if error.failure() == ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration)
     );
     assert_eq!(absent.calls.load(Ordering::SeqCst), 0);
     Ok(())
 }
 #[tokio::test]
-async fn read_only_extension_and_missing_base_operations_reject_mutation() -> TestResult {
-    let supported = Arc::new(PermissionStorage(ReadOnlyPermissions));
+async fn read_only_permissions_and_missing_base_operations_reject_mutation() -> TestResult {
+    let supported = Arc::new(PermissionStorage);
     let caps = Capabilities::default().with_permissions(AttributeSupport::Read);
     let service = entry_fixture(caps, None, supported.clone()).await?;
     assert_eq!(
@@ -582,10 +619,158 @@ async fn read_only_extension_and_missing_base_operations_reject_mutation() -> Te
         Err(error) if error.storage_error().is_some_and(|error| error.failure() == Failure::Rejected(Rejection::Unsupported)))
     );
     let storage = TestStorage {
+        capabilities: Capabilities::default(),
         calls: Arc::new(AtomicUsize::new(0)),
     };
     assert!(
         matches!(storage.create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(StoragePath::parse("dir")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default()).await, Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported))
     );
+    Ok(())
+}
+
+struct MalformedStorage(Capabilities);
+impl Storage for MalformedStorage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        self.0
+    }
+
+    fn chunk_size(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN
+    }
+    fn begin_lookup(&self, op: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {
+        Box::pin(async move {
+            let mut lookup = common::TestLookup::new(op, 1);
+            let wrong = Entry::new(StoragePath::root(), EntryType::Directory, None)
+                .map_err(|_| failure(op, Failure::Contract(ContractViolation::InvalidEntry)))?;
+            lookup.response = Some(wrong.clone());
+            lookup.write = Some(Box::new(move || Box::new(MalformedWriter(wrong.clone()))));
+            lookup.read = Some(Box::new(|| Box::new(OverlongReader)));
+            Ok(Box::new(lookup) as Box<dyn OperationLookup>)
+        })
+    }
+}
+
+struct MalformedWriter(Entry);
+impl StorageFileWriter for MalformedWriter {
+    fn write_chunk<'a>(&'a mut self, _: &'a [u8]) -> StorageFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn commit(&mut self) -> StorageFuture<'_, Entry> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+    fn abort(&mut self) -> StorageFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct OverlongReader;
+impl StorageFileReader for OverlongReader {
+    fn next_chunk(&mut self) -> StorageFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async { Ok(Some(vec![1, 2])) })
+    }
+}
+
+#[tokio::test]
+async fn virtual_paths_do_not_mask_malformed_native_results() -> TestResult {
+    use ah_vfs::application::dto::MoveEntryRequest;
+    use ah_vfs_storage::{MutationOutcome, RenameMode, RenameSupport};
+    let caps = Capabilities::default()
+        .with_stat(true)
+        .with_read(ReadSupport::Range)
+        .with_write(WriteSupport {
+            create_new: Some(Publication::Staged),
+            create_or_replace: Some(Publication::Staged),
+        })
+        .with_rename(RenameSupport::Both);
+    let service = entry_fixture(caps, None, Arc::new(MalformedStorage(caps))).await?;
+    let path = VirtualPath::parse("/file")?;
+    let mut writer = service.write_file(request(false)?).await?;
+    let rename = MoveEntryRequest::new("/file", "/target", RenameMode::Replace)?;
+    for (result, op, outcome) in [
+        (
+            service.stat_entry(&path).await,
+            Operation::Stat,
+            MutationOutcome::Unchanged,
+        ),
+        (
+            service.move_entry(rename).await,
+            Operation::Rename,
+            MutationOutcome::Unknown,
+        ),
+        (
+            writer.commit().await,
+            Operation::Write,
+            MutationOutcome::Unknown,
+        ),
+    ] {
+        let error = result.err().ok_or("invalid response accepted")?;
+        let error = error.storage_error().ok_or("expected storage error")?;
+        assert_eq!(error.operation(), op);
+        assert_eq!(
+            error.failure(),
+            Failure::Contract(ContractViolation::InvalidEntry)
+        );
+        assert_eq!(error.outcome(), outcome);
+    }
+    assert!(
+        matches!(writer.commit().await, Err(error) if error.storage_error().is_some_and(|e| e.failure()==Failure::Backend(BackendFailure::Closed)))
+    );
+    let mut reader = service
+        .read_file(ReadFileRequest {
+            path,
+            range: ReadRange::new(0, Some(1))?,
+        })
+        .await?;
+    for expected in [
+        Failure::Contract(ContractViolation::InvalidStream),
+        Failure::Backend(BackendFailure::Closed),
+    ] {
+        let error = reader
+            .next_chunk()
+            .await
+            .err()
+            .ok_or("accepted invalid chunk")?;
+        assert_eq!(
+            error
+                .storage_error()
+                .ok_or("expected storage error")?
+                .failure(),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn opened_storage_cannot_silently_change_one_publication_guarantee() -> TestResult {
+    struct Declared(Capabilities);
+    impl Storage for Declared {
+        fn chunk_size(&self) -> NonZeroUsize {
+            NonZeroUsize::MIN
+        }
+        fn capabilities(&self) -> Capabilities {
+            self.0
+        }
+    }
+    let declared = Capabilities::default()
+        .with_mutation_binding(MutationBinding::FinalSlotAtomic)
+        .with_write(WriteSupport {
+            create_new: Some(Publication::Atomic),
+            create_or_replace: Some(Publication::Atomic),
+        });
+    let storage = Declared(declared);
+    assert_eq!(
+        storage.capabilities().mutation_binding(),
+        MutationBinding::FinalSlotAtomic
+    );
+    validate_storage_capabilities(declared, &storage)?;
+    let weaker = Declared(declared.with_write(WriteSupport {
+        create_new: Some(Publication::Atomic),
+        create_or_replace: Some(Publication::Staged),
+    }));
+    let error = validate_storage_capabilities(declared, &weaker)
+        .err()
+        .ok_or("accepted inconsistent declarations")?;
+    assert_eq!(error.failure(), LifecycleFailure::InvalidDeclaration);
     Ok(())
 }

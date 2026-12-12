@@ -1,13 +1,11 @@
-use ah_vfs_storage::{Operation, StorageError};
+use ah_vfs_storage::Operation;
 #[path = "../../../tests/common/mod.rs"]
 mod common;
 use super::*;
 use crate::application::driver_info::DriverInfo;
 use crate::application::dto::*;
 use crate::application::error::MountRepositoryError;
-use crate::application::port::{
-    DriverFuture, MountRepositoryFuture, StorageAttributes, StorageFuture,
-};
+use crate::application::port::{DriverFuture, MountRepositoryFuture, StorageFuture};
 use crate::application::service::{EntryService, InstanceService, MountService};
 use crate::domain::namespace::{ChildMountPolicy, MountId, MountTableError, VirtualPath};
 use crate::domain::{DriverKey, InstanceId};
@@ -109,24 +107,26 @@ fn lock_error(_: impl std::fmt::Display) -> MountRepositoryError {
 
 struct TestStorage {
     validations: Arc<AtomicUsize>,
-    invalid_extensions: Arc<AtomicBool>,
+    invalid_capabilities: Arc<AtomicBool>,
     generation: usize,
     current_generation: Arc<AtomicUsize>,
 }
 
-fn capabilities() -> Result<Capabilities, StorageError> {
-    Ok(Capabilities::default().with_stat(true))
+fn capabilities() -> Capabilities {
+    Capabilities::default().with_stat(true)
 }
 
 impl Storage for TestStorage {
     fn is_stale(&self) -> bool {
         self.generation != self.current_generation.load(Ordering::SeqCst)
     }
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
+    fn capabilities(&self) -> Capabilities {
         self.validations.fetch_add(1, Ordering::SeqCst);
-        self.invalid_extensions
-            .load(Ordering::SeqCst)
-            .then_some(self)
+        if self.invalid_capabilities.load(Ordering::SeqCst) {
+            capabilities().with_permissions(ah_vfs_storage::AttributeSupport::Read)
+        } else {
+            capabilities()
+        }
     }
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::MIN
@@ -139,20 +139,6 @@ impl Storage for TestStorage {
     }
 }
 
-impl StorageAttributes for TestStorage {
-    fn support(
-        &self,
-    ) -> (
-        ah_vfs_storage::AttributeSupport,
-        ah_vfs_storage::AttributeSupport,
-    ) {
-        (
-            ah_vfs_storage::AttributeSupport::Read,
-            ah_vfs_storage::AttributeSupport::None,
-        )
-    }
-}
-
 struct TestDriver {
     info: DriverInfo,
     opens: AtomicUsize,
@@ -160,7 +146,7 @@ struct TestDriver {
     fail_open: AtomicBool,
     suspend_open: AtomicBool,
     open_gate: tokio::sync::Notify,
-    invalid_extensions: Arc<AtomicBool>,
+    invalid_capabilities: Arc<AtomicBool>,
     generation: Arc<AtomicUsize>,
 }
 
@@ -172,14 +158,14 @@ impl TestDriver {
                 .name(key.into())
                 .version(semver::Version::new(1, 0, 0))
                 .child_mount_policy(ChildMountPolicy::Allow)
-                .capabilities(capabilities()?)
+                .capabilities(capabilities())
                 .build(),
             opens: AtomicUsize::new(0),
             validations: Arc::new(AtomicUsize::new(0)),
             fail_open: AtomicBool::new(false),
             suspend_open: AtomicBool::new(false),
             open_gate: tokio::sync::Notify::new(),
-            invalid_extensions: Arc::new(AtomicBool::new(false)),
+            invalid_capabilities: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicUsize::new(1)),
         })
     }
@@ -215,7 +201,7 @@ impl common::Backend for TestDriver {
                 generation: self.generation.load(Ordering::SeqCst),
                 current_generation: self.generation.clone(),
                 validations: self.validations.clone(),
-                invalid_extensions: self.invalid_extensions.clone(),
+                invalid_capabilities: self.invalid_capabilities.clone(),
             });
             Ok(storage)
         })
@@ -311,7 +297,7 @@ async fn capability_queries_share_driver_metadata_without_opening_any_instance()
         )
         .await?;
     f.driver.fail_open.store(true, Ordering::SeqCst);
-    f.driver.invalid_extensions.store(true, Ordering::SeqCst);
+    f.driver.invalid_capabilities.store(true, Ordering::SeqCst);
     let declared = f.driver.info.capabilities();
     for path in ["/", "/other", "/file:stream", "/other/nonexistent"] {
         assert_eq!(
@@ -646,10 +632,10 @@ async fn table_initialization_is_shared_and_detached_loads_cannot_replace_new_sn
 }
 
 #[tokio::test]
-async fn invalid_extensions_are_not_retained_as_successful_handles() -> TestResult {
+async fn invalid_capabilities_are_not_retained_as_successful_handles() -> TestResult {
     let f = Fixture::new()?;
     let reference = f.driver.reference("one")?;
-    f.driver.invalid_extensions.store(true, Ordering::SeqCst);
+    f.driver.invalid_capabilities.store(true, Ordering::SeqCst);
     let error = f
         .runtime
         .storage(
@@ -666,7 +652,7 @@ async fn invalid_extensions_are_not_retained_as_successful_handles() -> TestResu
     assert!(
         matches!(error, DriverError::Lifecycle(error) if error.failure() == ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration)
     );
-    f.driver.invalid_extensions.store(false, Ordering::SeqCst);
+    f.driver.invalid_capabilities.store(false, Ordering::SeqCst);
     f.runtime
         .storage(
             &reference,

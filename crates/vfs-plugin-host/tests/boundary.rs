@@ -42,7 +42,7 @@ impl Peer {
         let mut capabilities = vec![
             p::Capability::Stat as i32,
             p::Capability::RangeRead as i32,
-            p::Capability::WriteNew as i32,
+            p::Capability::CreateNewStaged as i32,
         ];
         if matches!(self.fault, Fault::Attributes(_)) {
             capabilities.extend([
@@ -103,7 +103,10 @@ impl SessionTransport for Peer {
                         version: "1.0.0".into(),
                         child_mounts: true,
                         capabilities: if matches!(self.fault, Fault::Capabilities) {
-                            vec![p::Capability::AtomicPublish as i32]
+                            vec![
+                                p::Capability::CreateNewAtomic as i32,
+                                p::Capability::CreateNewStaged as i32,
+                            ]
                         } else {
                             self.capabilities()
                         },
@@ -268,7 +271,7 @@ async fn forged_rename_response_leaves_the_outcome_unknown_without_replay() -> R
     assert_eq!(error.operation(), Operation::Rename);
     assert_eq!(
         error.failure(),
-        Failure::Contract(ContractViolation::InvalidResponse)
+        Failure::Contract(ContractViolation::InvalidEntry)
     );
     assert_eq!(error.outcome(), MutationOutcome::Unknown);
     assert_eq!(peer.renames.load(Ordering::Relaxed), 1);
@@ -334,7 +337,7 @@ async fn empty_non_eof_chunks_close_the_read_session() -> Result {
             .err()
             .ok_or("invalid chunk")?
             .failure(),
-        Failure::Contract(ContractViolation::InvalidResponse)
+        Failure::Contract(ContractViolation::InvalidStream)
     );
     assert_eq!(
         reader.next_chunk().await.err().ok_or("closed")?.failure(),
@@ -375,9 +378,8 @@ fn timestamps_and_unknown_error_codes_preserve_boundary_semantics() -> Result {
         ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
     assert!(convert::decode_capabilities(&[p::Capability::PermissionsWrite as i32]).is_err());
-    let caps = convert::decode_capabilities(&[i32::MAX])?;
-    assert_eq!(caps, Capabilities::default());
-    let caps = caps.with_stat(true);
+    assert!(convert::decode_capabilities(&[i32::MAX]).is_err());
+    let caps = Capabilities::default().with_stat(true);
     assert_eq!(
         convert::decode_capabilities(&p::encode_capabilities(caps))?,
         caps
@@ -395,7 +397,7 @@ async fn invalid_attribute_replies_are_distinct_from_backend_name_errors() -> Re
             Default::default(),
         ))
         .await?;
-    let attributes = storage.attributes().ok_or("missing attributes port")?;
+    let caps = storage.capabilities();
     let error = ah_vfs::resolve::attribute(
         storage.as_ref(),
         PathExpr::parse("/")?,
@@ -418,7 +420,7 @@ async fn invalid_attribute_replies_are_distinct_from_backend_name_errors() -> Re
     ));
     assert_eq!(error.outcome(), MutationOutcome::Unchanged);
     assert_eq!(
-        attributes.support(),
+        (caps.permissions(), caps.xattrs()),
         (
             ah_vfs_storage::AttributeSupport::Read,
             ah_vfs_storage::AttributeSupport::Read

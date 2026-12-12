@@ -113,7 +113,7 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     for publication in [Publication::Staged, Publication::Atomic] {
         let replace = WriteOperand::new(
             StoragePath::parse("existing")?.to_rooted_expr(),
-            WriteMode::Replace,
+            WriteMode::CreateOrReplace,
             publication,
         );
         assert_eq!(

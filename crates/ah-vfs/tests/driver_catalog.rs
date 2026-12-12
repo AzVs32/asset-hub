@@ -25,6 +25,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct TestStorage;
 
 impl Storage for TestStorage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        ah_vfs_storage::Capabilities::default()
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::MIN
     }

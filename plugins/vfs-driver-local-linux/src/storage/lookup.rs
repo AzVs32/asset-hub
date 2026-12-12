@@ -6,9 +6,10 @@ use ah_vfs::application::port::{
 };
 use ah_vfs_storage::{
     AttributeRequest, AttributeResult, BackendFailure, ContractViolation, CreateDirectoryRequest,
-    DirectorySelection, Entry, EntryName, EntryType, Failure, LinkTarget, ListRequest, Operation,
-    ReadLinkRequest, ReadRequest, Rejection, RemoveKind, RemoveRequest, RenameDestination,
-    RenameMode, RenameRequest, StatRequest, StorageError, StoragePath, WriteRequest,
+    Entry, EntryName, EntryType, Failure, LinkTarget, ListRequest, Operation, ReadLinkRequest,
+    ReadRequest, Rejection, RemoveKind, RemoveRequest, RenameMode, RenameRequest, StatRequest,
+    StorageError, StoragePath, WriteRequest,
+    adapter::{DirectorySelection, RenameDestination},
 };
 use cap_std::fs::{Dir, File};
 use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, mkdirat, openat2, readlinkat};
@@ -758,7 +759,7 @@ pub(super) fn list_replaced(resuming: bool) -> StorageError {
 
 pub(super) fn reopen_listing_directory(
     root: &Dir,
-    selection: &ah_vfs_storage::DirectorySelection,
+    selection: &ah_vfs_storage::adapter::DirectorySelection,
     resuming: bool,
 ) -> Result<Dir, StorageError> {
     let op = Operation::List;

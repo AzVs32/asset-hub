@@ -1,23 +1,15 @@
 //! POSIX mode bits and bounded xattrs on entries selected by the shared lookup.
-use super::{LinuxLocalStorage, fs, lookup};
+use super::{fs, lookup};
 use crate::driver::LinuxLocalDriver;
-use ah_vfs::application::port::StorageAttributes;
 use ah_vfs_storage::{
-    AttributeAction, AttributeRequest, AttributeResult, AttributeSupport, BackendFailure, Entry,
-    EntryType, Failure, Operation, Permissions, Rejection, StorageError, XattrList, XattrName,
-    XattrWriteMode,
+    AttributeAction, AttributeRequest, AttributeResult, BackendFailure, Entry, EntryType, Failure,
+    Operation, Permissions, Rejection, StorageError, XattrList, XattrName, XattrWriteMode,
 };
 use rustix::fs::{self as native, AtFlags, CWD, Mode, XattrFlags};
 use rustix::io::Errno;
 
 const MAX_NATIVE_XATTR_BYTES: usize = 64 * 1024;
 
-impl StorageAttributes for LinuxLocalStorage {
-    fn support(&self) -> (AttributeSupport, AttributeSupport) {
-        let caps = LinuxLocalDriver::supported_capabilities();
-        (caps.permissions(), caps.xattrs())
-    }
-}
 pub(super) fn execute(
     entry: &Entry,
     handle: &cap_std::fs::File,

@@ -244,7 +244,10 @@ fn a_request_with_the_wrong_binding_has_a_caller_failure() -> Result {
     assert_eq!(wire.reason, "invalid-binding");
     let decoded = p::decode_storage_error(wire.clone())?;
     assert_eq!(decoded.failure(), Failure::InvalidBinding);
-    assert_eq!(decoded.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+    assert_eq!(
+        decoded.outcome(),
+        ah_vfs_storage::MutationOutcome::Unchanged
+    );
 
     wire.family = "contract".into();
     assert!(p::decode_storage_error(wire).is_err());

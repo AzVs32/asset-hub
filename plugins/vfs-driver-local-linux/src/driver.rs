@@ -11,8 +11,8 @@ use ah_vfs::application::port::{
 use ah_vfs::domain::DriverKey;
 use ah_vfs::domain::namespace::ChildMountPolicy;
 use ah_vfs_storage::{
-    AttributeSupport, Capabilities, DirectorySupport, MutationBinding, ReadSupport, RenameSupport,
-    WriteModes, WriteSupport,
+    AttributeSupport, Capabilities, DirectorySupport, MutationBinding, Publication, ReadSupport,
+    RenameSupport, WriteSupport,
 };
 
 use std::{
@@ -32,7 +32,10 @@ impl LinuxLocalDriver {
             .with_read_link(true)
             .with_list(true)
             .with_read(ReadSupport::Range)
-            .with_write(WriteSupport::staged(WriteModes::CreateNew, true))
+            .with_write(WriteSupport {
+                create_new: Some(Publication::Atomic),
+                create_or_replace: None,
+            })
             .with_directories(DirectorySupport::hierarchical(true, true))
             .with_remove(true)
             .with_rename(RenameSupport::Both)

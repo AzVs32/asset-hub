@@ -74,9 +74,9 @@ impl PluginService {
     fn decode(&self, request: wire::Request) -> Result<(String, Op, Vec<u8>), Status> {
         p::from_request(request).map_err(|error| match error {
             p::CodecError::TooLarge => Status::resource_exhausted("plugin frame is too large"),
-            p::CodecError::InvalidData | p::CodecError::Decode(_) => {
-                Status::invalid_argument("invalid plugin request")
-            }
+            p::CodecError::InvalidPayload(_)
+            | p::CodecError::InvalidData
+            | p::CodecError::Decode(_) => Status::invalid_argument("invalid plugin request"),
         })
     }
 }

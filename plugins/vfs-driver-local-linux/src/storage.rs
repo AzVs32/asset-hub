@@ -1,11 +1,9 @@
 //! Directory-handle based local storage, with staged complete-file writes.
 
-use ah_vfs::application::port::{
-    DirectoryBindings, OperationLookup, Storage, StorageAttributes, StorageFuture,
-};
+use ah_vfs::application::port::{DirectoryBindings, OperationLookup, Storage, StorageFuture};
 use ah_vfs_storage::{
-    BackendFailure, BoundListRequest, DirectoryCursor, DirectoryPage, DirectorySelection, Failure,
-    Operation, StorageError,
+    BackendFailure, DirectoryCursor, DirectoryPage, Failure, Operation, StorageError,
+    adapter::{BoundListRequest, DirectorySelection},
 };
 
 use cap_std::fs::Dir;
@@ -76,12 +74,8 @@ impl LinuxLocalStorage {
 }
 
 impl Storage for LinuxLocalStorage {
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
-        Some(self)
-    }
-
-    fn storage_capabilities(&self) -> Option<ah_vfs_storage::Capabilities> {
-        Some(crate::driver::LinuxLocalDriver::supported_capabilities())
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        crate::driver::LinuxLocalDriver::supported_capabilities()
     }
 
     fn chunk_size(&self) -> NonZeroUsize {

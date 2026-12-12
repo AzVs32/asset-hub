@@ -12,7 +12,7 @@ use ah_vfs::application::driver_catalog::DriverCatalog;
 use ah_vfs::application::driver_error::DriverError;
 use ah_vfs::application::dto::{MountRequest, ReadFileRequest};
 use ah_vfs::application::error::EntryError;
-use ah_vfs::application::port::{Driver, Storage, validate_storage_extensions};
+use ah_vfs::application::port::{Driver, Storage, validate_storage_capabilities};
 use ah_vfs::application::service::{EntryService, MountService};
 use ah_vfs::domain::namespace::VirtualPath;
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
@@ -122,7 +122,7 @@ async fn instance_support_matches_driver_and_atomic_publication_is_honored() -> 
     let f = fixture().await?;
     let caps = f.driver.info().capabilities();
     assert_eq!(caps.read(), ReadSupport::Range);
-    validate_storage_extensions(caps, f.storage.as_ref())?;
+    validate_storage_capabilities(caps, f.storage.as_ref())?;
     assert_eq!(
         caps.rename().supports(RenameMode::NoReplace),
         cfg!(any(target_os = "linux", target_os = "android"))
@@ -416,7 +416,7 @@ async fn attribute_lookup_preserves_the_final_link_and_obeys_intermediate_policy
     symlink(&outside_file, f.root.join("link"))?;
     symlink(outside.path(), f.root.join("outside"))?;
     symlink("/", f.root.join("alias"))?;
-    assert!(f.storage.attributes().is_some());
+    assert!(f.storage.capabilities().permissions().can_read());
     let execute = |operand: &str, action, intermediate_symlinks| -> Result<_, Box<dyn Error>> {
         Ok(ah_vfs::resolve::attribute(
             f.storage.as_ref(),

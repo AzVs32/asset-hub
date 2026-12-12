@@ -9,8 +9,8 @@ use super::{
 };
 use crate::application::port::{Storage, StorageFileReader, StorageFileWriter, StorageFuture};
 use ah_vfs_storage::{
-    ContractViolation, DirectoryPage, DirectorySelection, Entry, Failure, Operation, StorageError,
-    StoragePath,
+    ContractViolation, DirectoryPage, Entry, Failure, Operation, StorageError, StoragePath,
+    adapter::DirectorySelection,
 };
 
 /// Per-call inputs for resolving pathname operands on the opened storage instance.

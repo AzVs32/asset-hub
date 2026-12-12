@@ -5,15 +5,19 @@ use super::{
 };
 use getset::CopyGetters;
 
+/// Available byte-range read semantics.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ReadSupport {
+    /// No file reads.
     #[default]
     None,
     /// Offset-zero reads, including bounded prefixes. Arbitrary offsets require Range.
     Sequential,
+    /// Arbitrary offsets with optional length bounds.
     Range,
 }
 impl ReadSupport {
+    /// Whether the offset and length can be honored.
     pub fn supports(self, range: ReadRange) -> bool {
         match self {
             Self::None => false,
@@ -22,73 +26,52 @@ impl ReadSupport {
         }
     }
 }
-/// A nonempty set of write modes. There is no empty mode set to contradict
-/// an atomic-publication promise; absence of writing is WriteSupport::None.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WriteModes {
-    CreateNew,
-    Replace,
-    Both,
-}
-impl WriteModes {
-    pub fn supports(self, mode: WriteMode) -> bool {
-        // Enumerate both axes: adding a mode or declaration must force a review.
-        match (self, mode) {
-            (Self::CreateNew | Self::Both, WriteMode::CreateNew)
-            | (Self::Replace | Self::Both, WriteMode::Replace) => true,
-            (Self::CreateNew, WriteMode::Replace) | (Self::Replace, WriteMode::CreateNew) => false,
-        }
-    }
-}
+/// Strongest publication offered for each independent existence policy.
+/// An absent mode is unsupported. Atomic visibility also satisfies a staged
+/// request, but never promises crash durability.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum WriteSupport {
-    #[default]
-    None,
-    /// All writes stage until commit. Atomic visibility never implies crash durability.
-    #[non_exhaustive]
-    Staged {
-        modes: WriteModes,
-        atomic_publish: bool,
-    },
+pub struct WriteSupport {
+    /// Publication when the destination must be absent.
+    pub create_new: Option<Publication>,
+    /// Publication when creating or replacing a regular file.
+    pub create_or_replace: Option<Publication>,
 }
+
 impl WriteSupport {
-    /// Declare staged writes with an explicit, nonempty set of supported modes.
-    pub fn staged(modes: WriteModes, atomic_publish: bool) -> Self {
-        Self::Staged {
-            modes,
-            atomic_publish,
-        }
-    }
+    /// Whether this mode can meet the requested visibility at commit.
     pub fn supports(self, mode: WriteMode, publication: Publication) -> bool {
-        // A new guarantee cannot inherit atomic support merely by being non-Staged.
-        let requires_atomic = match publication {
-            Publication::Staged => false,
-            Publication::Atomic => true,
+        let offered = match mode {
+            WriteMode::CreateNew => self.create_new,
+            WriteMode::CreateOrReplace => self.create_or_replace,
         };
-        match self {
-            Self::None => false,
-            Self::Staged {
-                modes,
-                atomic_publish,
-            } => modes.supports(mode) && (!requires_atomic || atomic_publish),
+        match publication {
+            Publication::Staged => offered.is_some(),
+            Publication::Atomic => offered == Some(Publication::Atomic),
         }
     }
 }
+
+/// Directory representation and persistence guarantees.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DirectorySupport {
+    /// No directory model declared.
     #[default]
     None,
+    /// Directories are explicit nodes in a hierarchy.
     #[non_exhaustive]
     Hierarchical {
+        /// Whether a single absent directory can be created.
         create: bool,
+        /// Whether an empty directory survives removal of its last child.
         persistent_empty: bool,
     },
     /// Markers and file/prefix collisions are adapter-specific and must be documented.
     #[non_exhaustive]
     Prefix {
+        /// Whether a prefix can be created explicitly.
         create: bool,
+        /// Whether an empty prefix remains observable.
         persistent_empty: bool,
     },
 }
@@ -107,12 +90,14 @@ impl DirectorySupport {
             persistent_empty,
         }
     }
+    /// Whether single-directory creation is declared.
     pub fn can_create(self) -> bool {
         match self {
             Self::None => false,
             Self::Hierarchical { create, .. } | Self::Prefix { create, .. } => create,
         }
     }
+    /// Whether directories remain visible without children.
     pub fn persistent_empty(self) -> bool {
         match self {
             Self::None => false,
@@ -128,13 +113,18 @@ impl DirectorySupport {
 /// All supported renames are atomic within one backend namespace, never copy/delete.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RenameSupport {
+    /// No atomic rename.
     #[default]
     None,
+    /// Only renames requiring absence.
     NoReplace,
+    /// Only renames allowing replacement.
     Replace,
+    /// Both destination policies.
     Both,
 }
 impl RenameSupport {
+    /// Whether the destination policy is available.
     pub fn supports(self, mode: RenameMode) -> bool {
         match (self, mode) {
             (Self::NoReplace | Self::Both, RenameMode::NoReplace)
@@ -149,18 +139,23 @@ impl RenameSupport {
 /// are checked per call and can depend on the selected entry type.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AttributeSupport {
+    /// No access to this attribute family.
     #[default]
     None,
+    /// Read access only.
     Read,
+    /// Read and mutation access.
     ReadWrite,
 }
 impl AttributeSupport {
+    /// Whether reading this family is declared.
     pub fn can_read(self) -> bool {
         match self {
             Self::None => false,
             Self::Read | Self::ReadWrite => true,
         }
     }
+    /// Whether mutation of this family is declared.
     pub fn can_write(self) -> bool {
         match self {
             Self::None | Self::Read => false,
@@ -202,80 +197,101 @@ pub enum MutationBinding {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, CopyGetters)]
 #[getset(get_copy = "pub")]
 pub struct Capabilities {
+    /// Whether entry metadata can be queried.
     stat: bool,
+    /// Whether directories can be enumerated.
     list: bool,
+    /// Whether single entries can be removed.
     remove: bool,
+    /// Supported file ranges.
     read: ReadSupport,
     /// Reading a symbolic link returns its stored target bytes.
     read_link: bool,
+    /// Supported publication policies by write mode.
     write: WriteSupport,
+    /// Directory representation and persistence.
     directories: DirectorySupport,
+    /// Supported atomic rename policies.
     rename: RenameSupport,
+    /// Portable mode access.
     permissions: AttributeSupport,
+    /// Extended attribute access.
     xattrs: AttributeSupport,
+    /// Final-slot verification guarantee.
     mutation_binding: MutationBinding,
 }
 impl Capabilities {
+    /// Set metadata lookup support.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_stat(mut self, stat: bool) -> Self {
         self.stat = stat;
         self
     }
 
+    /// Set bounded directory enumeration support.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_list(mut self, list: bool) -> Self {
         self.list = list;
         self
     }
 
+    /// Set removal support for non-directories and empty directories.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_remove(mut self, remove: bool) -> Self {
         self.remove = remove;
         self
     }
 
+    /// Set the range policy for regular files.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_read(mut self, read: ReadSupport) -> Self {
         self.read = read;
         self
     }
 
+    /// Set access to stored symbolic-link bytes.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_read_link(mut self, read_link: bool) -> Self {
         self.read_link = read_link;
         self
     }
 
+    /// Set supported existence policies and publication guarantees.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_write(mut self, write: WriteSupport) -> Self {
         self.write = write;
         self
     }
 
+    /// Set directory model, creation and persistence.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_directories(mut self, directories: DirectorySupport) -> Self {
         self.directories = directories;
         self
     }
 
+    /// Set supported atomic rename modes.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_rename(mut self, rename: RenameSupport) -> Self {
         self.rename = rename;
         self
     }
 
+    /// Set access to portable permissions.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_permissions(mut self, permissions: AttributeSupport) -> Self {
         self.permissions = permissions;
         self
     }
 
+    /// Set access to extended attributes.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_xattrs(mut self, xattrs: AttributeSupport) -> Self {
         self.xattrs = xattrs;
         self
     }
 
+    /// Set the final-slot guarantee shared by mutations.
     #[must_use = "capability updates return a new declaration"]
     pub fn with_mutation_binding(mut self, mutation_binding: MutationBinding) -> Self {
         self.mutation_binding = mutation_binding;
@@ -294,10 +310,9 @@ impl Capabilities {
                 ReadSupport::Sequential | ReadSupport::Range => true,
             },
             Operation::ReadLink => self.read_link,
-            Operation::Write => match self.write {
-                WriteSupport::None => false,
-                WriteSupport::Staged { .. } => true,
-            },
+            Operation::Write => {
+                self.write.create_new.is_some() || self.write.create_or_replace.is_some()
+            }
             Operation::CreateDirectory => self.directories.can_create(),
             Operation::Rename => match self.rename {
                 RenameSupport::None => false,
@@ -309,19 +324,30 @@ impl Capabilities {
             Operation::SetXattr | Operation::RemoveXattr => self.xattrs.can_write(),
         }
     }
+    /// Reject an unavailable operation. Use the request-specific checks below
+    /// for ranges, publication guarantees and rename modes.
+    pub fn require(self, operation: Operation) -> Result<(), Rejection> {
+        require(self.supports(operation))
+    }
+
+    /// Reject an unsupported read offset before opening the file.
     pub fn require_read(self, request: &ReadRequest) -> Result<(), Rejection> {
         self.require_read_range(request.range())
     }
+    /// Require both the requested existence policy and publication guarantee.
     pub fn require_write(self, request: &WriteRequest) -> Result<(), Rejection> {
         self.require_write_mode(request.mode(), request.publication())
     }
+    /// Require atomic rename with the requested destination policy.
     pub fn require_rename(self, request: &RenameRequest) -> Result<(), Rejection> {
         self.require_rename_mode(request.mode())
     }
+    /// Check the range before resolving an address.
     pub fn require_read_range(self, range: ReadRange) -> Result<(), Rejection> {
         require(self.read.supports(range))
     }
 
+    /// Check both write policies before resolving an address.
     pub fn require_write_mode(
         self,
         mode: WriteMode,
@@ -330,6 +356,7 @@ impl Capabilities {
         require(self.write.supports(mode, publication))
     }
 
+    /// Check the destination policy before resolving either address.
     pub fn require_rename_mode(self, mode: RenameMode) -> Result<(), Rejection> {
         require(self.rename.supports(mode))
     }

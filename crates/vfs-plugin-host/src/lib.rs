@@ -10,8 +10,9 @@ use ah_vfs::application::driver_info::DriverInfo;
 use ah_vfs::application::dto::*;
 use ah_vfs::application::port::*;
 use ah_vfs_storage::{
-    AttributeRequest, AttributeResult, AttributeSupport, BoundListRequest, DirectoryPage,
-    DirectorySelection, Entry, EntryName, MutationBinding, StoragePath,
+    AttributeRequest, AttributeResult, DirectoryPage, Entry, EntryName, MutationBinding,
+    StoragePath,
+    adapter::{BoundListRequest, DirectorySelection, EntryExpectation},
 };
 use ah_vfs_storage::{
     CreateDirectoryRequest, LinkTarget, ListRequest, ReadLinkRequest, ReadRequest, RemoveKind,
@@ -131,7 +132,7 @@ impl<T: SessionTransport + ?Sized> Runtime<T> {
         p::validate_reply(&reply).map_err(|source| {
             convert::call_error(
                 &op,
-                Failure::Contract(ContractViolation::InvalidResponse),
+                Failure::Contract(source.response_violation()),
                 true,
                 Some(Box::new(source)),
             )
@@ -512,8 +513,6 @@ impl RemoteStorage {
             .map_err(|error| convert::storage_error(operation, operation.may_mutate(), error))
     }
 }
-// When traversal cannot redirect the operand, verify the selected address
-// rather than accepting an arbitrary response for this request.
 impl Storage for RemoteStorage {
     fn is_stale(&self) -> bool {
         self.resource.runtime.is_stale()
@@ -521,23 +520,14 @@ impl Storage for RemoteStorage {
     fn chunk_size(&self) -> NonZeroUsize {
         self.chunk_size
     }
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
-        let (permissions, xattrs) = self.support();
-        (permissions.can_read() || xattrs.can_read()).then_some(self)
-    }
-
-    fn mutation_binding(&self) -> MutationBinding {
-        self.driver_info.capabilities().mutation_binding()
-    }
-
-    fn storage_capabilities(&self) -> Option<ah_vfs_storage::Capabilities> {
-        Some(self.driver_info.capabilities())
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        self.driver_info.capabilities()
     }
 
     fn begin_lookup(&self, op: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {
         Box::pin(async move {
-            let Some(purpose) = p::encode_lookup_purpose(op)
-                .filter(|_| self.driver_info.capabilities().supports(op))
+            let Some(purpose) =
+                p::encode_lookup_purpose(op).filter(|_| self.capabilities().supports(op))
             else {
                 return Err(StorageError::without_effects(
                     op,
@@ -582,11 +572,16 @@ impl Storage for RemoteStorage {
             let scope = LookupScope::default();
             let root =
                 decode_observation(op, &scope, root.ok_or_else(|| bad_response(op, false))?)?;
-            if root.entry().entry_type() != ah_vfs_storage::EntryType::Directory {
-                return Err(bad_response(op, false));
+            if !root.entry().path().is_root() || !root.entry().entry_type().is_directory() {
+                return Err(StorageError::without_effects(
+                    op,
+                    Failure::Contract(ContractViolation::InvalidEntry),
+                    None,
+                ));
             }
             Ok(Box::new(RemoteLookup {
                 operation: op,
+                binding: self.capabilities().mutation_binding(),
                 purpose,
                 storage: self.resource.handle,
                 resource,
@@ -610,10 +605,9 @@ impl Storage for RemoteStorage {
             let Some(Value::SelectedDirectory(selection)) = reply.result else {
                 return Err(bad_response(Operation::List, false));
             };
-            let selection =
-                p::decode_selection(selection).map_err(|_| bad_response(Operation::List, false))?;
+            let selection = p::decode_selection(selection).map_err(invalid_page)?;
             if &selection != cursor.selection() {
-                return Err(bad_response(Operation::List, false));
+                return Err(invalid_page(ContractViolation::InvalidPage));
             }
             Ok(selection)
         })
@@ -621,7 +615,7 @@ impl Storage for RemoteStorage {
 
     fn list_page<'a>(&'a self, bound: &'a BoundListRequest) -> StorageFuture<'a, DirectoryPage> {
         Box::pin(async move {
-            if !self.driver_info.capabilities().list() {
+            if !self.capabilities().list() {
                 return Err(StorageError::without_effects(
                     Operation::List,
                     Failure::Rejected(Rejection::Unsupported),
@@ -634,16 +628,19 @@ impl Storage for RemoteStorage {
             let Some(Value::Page(page)) = reply.result else {
                 return Err(bad_response(Operation::List, false));
             };
-            p::decode_page(bound, page, &reply.data).map_err(|reason| {
-                StorageError::without_effects(Operation::List, Failure::Contract(reason), None)
-            })
+            p::decode_page(bound, page, &reply.data).map_err(invalid_page)
         })
     }
 }
+fn invalid_page(reason: ContractViolation) -> StorageError {
+    StorageError::without_effects(Operation::List, Failure::Contract(reason), None)
+}
+
 fn closed(operation: Operation) -> StorageError {
     StorageError::without_effects(operation, Failure::Backend(BackendFailure::Closed), None)
 }
 struct RemoteLookup {
+    binding: MutationBinding,
     operation: Operation,
     purpose: &'static str,
     storage: u64,
@@ -839,10 +836,7 @@ impl OperationLookup for RemoteLookup {
                 return Err(bad_response(op, false));
             };
             let result = convert::decode_entry(op, wire)?;
-            if result.path() != request.path() || result.entry_type() != entry.entry().entry_type()
-            {
-                return Err(bad_response(op, false));
-            }
+            EntryExpectation::for_stat(entry.entry()).validate(&result)?;
             Ok(result)
         })
     }
@@ -866,7 +860,7 @@ impl OperationLookup for RemoteLookup {
             Ok(Box::new(RemoteReader {
                 resource: Some(self.stream_resource(p::ResourceKind::Reader, handle)?),
                 eof: false,
-                remaining: request.range().length(),
+                progress: ah_vfs_storage::adapter::ReadProgress::new(request.range()),
             }) as Box<dyn StorageFileReader>)
         })
     }
@@ -880,7 +874,7 @@ impl OperationLookup for RemoteLookup {
             let target = self.wire_slot(slot, request.path())?;
             let mode = match request.mode() {
                 WriteMode::CreateNew => p::WriteMode::CreateNew,
-                WriteMode::Replace => p::WriteMode::Replace,
+                WriteMode::CreateOrReplace => p::WriteMode::CreateOrReplace,
             };
             let publication = match request.publication() {
                 ah_vfs_storage::Publication::Staged => p::Publication::Staged,
@@ -897,7 +891,7 @@ impl OperationLookup for RemoteLookup {
             };
             Ok(Box::new(RemoteWriter {
                 resource: Some(self.stream_resource(p::ResourceKind::Writer, handle)?),
-                path: request.path().clone(),
+                expected: EntryExpectation::for_write(request.into_parts().0),
             }) as Box<dyn StorageFileWriter>)
         })
     }
@@ -915,9 +909,11 @@ impl OperationLookup for RemoteLookup {
             else {
                 return Err(bad_response(op, true));
             };
-            decode_observation(op, &self.scope, wire).map_err(|error| {
+            let observed = decode_observation(op, &self.scope, wire).map_err(|error| {
                 StorageError::after_dispatch(op, error.failure(), Some(Box::new(error)))
-            })
+            })?;
+            EntryExpectation::for_directory(request.into_path()).validate(observed.entry())?;
+            Ok(observed)
         })
     }
 
@@ -971,9 +967,8 @@ impl OperationLookup for RemoteLookup {
             let entry = convert::decode_entry(op, entry).map_err(|error| {
                 StorageError::after_dispatch(op, error.failure(), Some(Box::new(error)))
             })?;
-            if entry.path() != request.destination() || entry.entry_type() != expected {
-                return Err(bad_response(op, true));
-            }
+            EntryExpectation::for_rename(request.into_parts().1, expected, self.binding)
+                .validate(&entry)?;
             Ok(entry)
         })
     }
@@ -999,7 +994,7 @@ impl OperationLookup for RemoteLookup {
             else {
                 return Err(bad_response(op, false));
             };
-            let selection = p::decode_selection(selection).map_err(|_| bad_response(op, false))?;
+            let selection = p::decode_selection(selection).map_err(invalid_page)?;
             if selection.address() != request.directory() {
                 return Err(StorageError::without_effects(
                     op,
@@ -1100,7 +1095,7 @@ impl OperationLookup for RemoteLookup {
 struct RemoteReader {
     resource: Option<Resource>,
     eof: bool,
-    remaining: Option<u64>,
+    progress: ah_vfs_storage::adapter::ReadProgress,
 }
 impl StorageFileReader for RemoteReader {
     fn next_chunk(&mut self) -> StorageFuture<'_, Option<Vec<u8>>> {
@@ -1131,11 +1126,13 @@ impl StorageFileReader for RemoteReader {
                     Ok(None)
                 }
                 Value::Chunk(p::Chunk { eof: false }) if !reply.data.is_empty() => {
-                    if let Some(remaining) = self.remaining.as_mut() {
-                        *remaining = remaining
-                            .checked_sub(reply.data.len() as u64)
-                            .ok_or_else(|| bad_response(Operation::Read, false))?;
-                    }
+                    self.progress.accept(&reply.data).map_err(|cause| {
+                        StorageError::without_effects(
+                            Operation::Read,
+                            Failure::Contract(cause),
+                            None,
+                        )
+                    })?;
                     self.resource = Some(resource);
                     Ok(Some(reply.data))
                 }
@@ -1146,7 +1143,7 @@ impl StorageFileReader for RemoteReader {
 }
 struct RemoteWriter {
     resource: Option<Resource>,
-    path: StoragePath,
+    expected: EntryExpectation,
 }
 impl StorageFileWriter for RemoteWriter {
     fn write_chunk<'a>(&'a mut self, data: &'a [u8]) -> StorageFuture<'a, ()> {
@@ -1199,11 +1196,7 @@ impl StorageFileWriter for RemoteWriter {
                         convert::decode_entry(Operation::Write, entry).map_err(|source| {
                             convert::response_error(Operation::Write, true, source)
                         })?;
-                    if entry.path() != &self.path
-                        || !matches!(entry.entry_type(), ah_vfs_storage::EntryType::File { .. })
-                    {
-                        return Err(bad_response(Operation::Write, true));
-                    }
+                    self.expected.validate(&entry)?;
                     Ok(entry)
                 }
                 _ => Err(bad_response(Operation::Write, true)),
@@ -1224,12 +1217,5 @@ impl StorageFileWriter for RemoteWriter {
                 .await
                 .map_err(|error| convert::storage_error(Operation::Write, false, error))
         })
-    }
-}
-
-impl StorageAttributes for RemoteStorage {
-    fn support(&self) -> (AttributeSupport, AttributeSupport) {
-        let caps = self.driver_info.capabilities();
-        (caps.permissions(), caps.xattrs())
     }
 }

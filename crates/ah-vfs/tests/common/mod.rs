@@ -230,6 +230,7 @@ pub struct TestLookup {
     pub operation: ah_vfs_storage::Operation,
     pub scope: LookupScope,
     pub size: u64,
+    pub response: Option<storage::Entry>,
     pub read: Option<Box<dyn Fn() -> Box<dyn StorageFileReader> + Send + Sync>>,
     pub write: Option<Box<dyn Fn() -> Box<dyn StorageFileWriter> + Send + Sync>>,
 }
@@ -242,6 +243,7 @@ impl TestLookup {
             operation,
             scope: LookupScope::default(),
             size,
+            response: None,
             read: None,
             write: None,
         }
@@ -270,10 +272,10 @@ impl TestLookup {
         )
     }
 
-    pub fn selection() -> storage::DirectorySelection {
-        storage::DirectorySelection::from_lookup(
+    pub fn selection() -> storage::adapter::DirectorySelection {
+        storage::adapter::DirectorySelection::from_lookup(
             storage::StoragePath::root(),
-            storage::DirectoryIdentity::from_bytes([1; 16]),
+            storage::adapter::DirectoryIdentity::from_bytes([1; 16]),
         )
     }
 }
@@ -351,7 +353,23 @@ impl OperationLookup for TestLookup {
                 }
             }
             self.verify().await?;
-            Ok(entry.entry().clone())
+            Ok(self
+                .response
+                .clone()
+                .unwrap_or_else(|| entry.entry().clone()))
+        })
+    }
+
+    fn execute_rename<'a>(
+        &'a self,
+        _: EntrySlot<'a>,
+        _: EntrySlot<'a>,
+        _: storage::RenameRequest,
+    ) -> StorageFuture<'a, storage::Entry> {
+        Box::pin(async move {
+            self.response
+                .clone()
+                .ok_or_else(|| self.reject(storage::Rejection::Unsupported))
         })
     }
 
@@ -386,7 +404,7 @@ impl OperationLookup for TestLookup {
         _: Option<EntrySlot<'a>>,
         _: &'a ObservedEntry,
         _: storage::ListRequest,
-    ) -> StorageFuture<'a, storage::DirectorySelection> {
+    ) -> StorageFuture<'a, storage::adapter::DirectorySelection> {
         Box::pin(async { Ok(Self::selection()) })
     }
 }

@@ -5,8 +5,9 @@ use super::{
     policy::{ExistingTarget, MissingPolicy, PathLookup, SymlinkAction},
 };
 use ah_vfs_storage::{
-    BoundListRequest, DirectoryCursor, DirectorySelection, ListBindingError, PageSize, Publication,
-    ReadRange, RemoveKind, RenameMode, StoragePath, WriteMode,
+    DirectoryCursor, ListBindingError, PageSize, Publication, ReadRange, RemoveKind, RenameMode,
+    StoragePath, WriteMode,
+    adapter::{BoundListRequest, DirectorySelection},
 };
 use getset::{CopyGetters, Getters};
 use thiserror::Error;
@@ -90,7 +91,7 @@ impl WriteOperand {
     pub fn lookup(&self) -> PathLookup<'_> {
         let existing = match self.mode {
             WriteMode::CreateNew => ExistingTarget::Absent,
-            WriteMode::Replace => ExistingTarget::RegularFile,
+            WriteMode::CreateOrReplace => ExistingTarget::RegularFile,
         };
         PathLookup::new(&self.path, SymlinkAction::Preserve, existing)
             .protecting_root()
@@ -298,6 +299,6 @@ impl ListOperand {
                 ah_vfs_storage::ListRequest::continuing(cursor.clone(), self.size)
             }
         };
-        request.bind_selection(selection)
+        request.into_bound(selection)
     }
 }

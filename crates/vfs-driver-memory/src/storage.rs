@@ -4,8 +4,8 @@ use ah_vfs_storage::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
 use ah_vfs_storage::{
-    BoundListRequest, Capabilities, DirectoryCursor, DirectoryPage, DirectorySelection,
-    MutationBinding,
+    Capabilities, DirectoryCursor, DirectoryPage,
+    adapter::{BoundListRequest, DirectorySelection},
 };
 use ah_vfs_storage::{Entry, EntryType, StoragePath};
 use std::{
@@ -98,7 +98,7 @@ impl Drop for Blob {
 
 #[derive(Clone)]
 enum EntryData {
-    Dir(Arc<ah_vfs_storage::DirectoryIdentity>),
+    Dir(Arc<ah_vfs_storage::adapter::DirectoryIdentity>),
     File(Arc<Blob>),
     Link(Arc<ah_vfs_storage::LinkTarget>),
 }
@@ -112,9 +112,11 @@ struct MemoryEntry {
 impl MemoryEntry {
     fn dir() -> Self {
         Self {
-            data: EntryData::Dir(Arc::new(ah_vfs_storage::DirectoryIdentity::from_bytes(
-                *ah_id::UuidV7::new().as_ref().as_bytes(),
-            ))),
+            data: EntryData::Dir(Arc::new(
+                ah_vfs_storage::adapter::DirectoryIdentity::from_bytes(
+                    *ah_id::UuidV7::new().as_ref().as_bytes(),
+                ),
+            )),
             modified: SystemTime::now(),
         }
     }
@@ -220,12 +222,8 @@ impl Storage for MemoryStorage {
         NonZeroUsize::new(CHUNK_SIZE).unwrap_or(NonZeroUsize::MIN)
     }
 
-    fn storage_capabilities(&self) -> Option<Capabilities> {
-        Some(Self::supported_capabilities())
-    }
-
-    fn mutation_binding(&self) -> MutationBinding {
-        MutationBinding::FinalSlotAtomic
+    fn capabilities(&self) -> Capabilities {
+        Self::supported_capabilities()
     }
 
     fn begin_lookup(&self, operation: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {

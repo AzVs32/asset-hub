@@ -125,7 +125,7 @@ impl Guest for Probe {
             name: "WASI integration probe".into(),
             version: "1.0.0".into(),
             child_mounts: false,
-            capabilities: Capabilities::default().with_stat(true).with_read_link(true),
+            capabilities: Self.capabilities(),
             required_features: vec![],
             required_host_capabilities: vec![],
             settings_schema: None,
@@ -160,6 +160,10 @@ impl Guest for Probe {
 }
 
 impl GuestStorage for Probe {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        Capabilities::default().with_stat(true).with_read_link(true)
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::new(1024).unwrap_or(NonZeroUsize::MIN)
     }

@@ -1,3 +1,4 @@
+use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection};
 use ah_vfs_storage::*;
 use std::error::Error;
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -12,16 +13,19 @@ fn defaults_produce_valid_minimal_values() -> Result {
     assert!(entry.modified().is_none());
     let query = ListRequest::new(StoragePath::root(), PageSize::DEFAULT);
     assert_eq!(query.size(), PageSize::DEFAULT);
-    let bound = query.bind_selection(DirectorySelection::from_lookup(
+    let bound = query.into_bound(DirectorySelection::from_lookup(
         StoragePath::root(),
         DirectoryIdentity::from_bytes([1; 16]),
     ))?;
     assert!(bound.after().is_none());
     let page = DirectoryPage::new(&bound, vec![], false)?;
     assert!(page.continuation().is_none());
-    let write = WriteSupport::staged(WriteModes::Both, false);
-    assert!(write.supports(WriteMode::Replace, Publication::Staged));
-    assert!(!write.supports(WriteMode::Replace, Publication::Atomic));
+    let write = WriteSupport {
+        create_new: Some(Publication::Staged),
+        create_or_replace: Some(Publication::Staged),
+    };
+    assert!(write.supports(WriteMode::CreateOrReplace, Publication::Staged));
+    assert!(!write.supports(WriteMode::CreateOrReplace, Publication::Atomic));
     for support in [
         DirectorySupport::hierarchical(false, false),
         DirectorySupport::prefix(false, false),
@@ -41,7 +45,7 @@ fn optional_members_accept_boundary_options_without_weakening_validation() -> Re
     )?;
     assert_eq!(entry.modified(), Some(std::time::UNIX_EPOCH));
     let query = ListRequest::new(StoragePath::root(), PageSize::DEFAULT);
-    let bound = query.bind_selection(DirectorySelection::from_lookup(
+    let bound = query.into_bound(DirectorySelection::from_lookup(
         StoragePath::root(),
         DirectoryIdentity::from_bytes([1; 16]),
     ))?;

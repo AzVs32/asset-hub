@@ -11,14 +11,11 @@
 //!
 //! ## Loading and declarations
 //!
-//! The loader connects or instantiates the plugin, negotiates a protocol version
-//! and fetches its description before constructing a Driver. The protocol's
-//! major/minor version is independent of driver release and configuration schema
-//! versions. A major mismatch or missing required feature rejects loading; minor
-//! negotiation selects the lower mutually supported revision. Unknown optional
-//! capabilities are unsupported, never inferred from a newer version number.
-//! The description includes DriverInfo and supported
-//! protocol features. Validate identities, schemas and driver capabilities before
+//! The loader reads the plugin description before constructing a Driver.
+//! Both protocol version numbers must match the host. Driver releases and
+//! configuration schemas have independent versions. Reject missing required
+//! features and unknown, duplicate or contradictory storage capabilities.
+//! Validate identities, schemas and driver capabilities before
 //! registration. Validate transfer limits when opening each storage session.
 //! Initialize applies plugin-wide DriverSettings;
 //! only successful initialization publishes the registration. All synchronous
@@ -132,14 +129,11 @@ mod storage;
 
 pub use driver::{Driver, DriverFuture};
 pub use mount_repository::{MountRepository, MountRepositoryFuture};
-pub use storage::validate_storage_extensions;
 pub use storage::{
     BoundLink, EntrySlot, LookupScope, ObservedEntry, OperationLookup, Storage, StorageFileReader,
     StorageFileWriter, StorageFuture,
 };
-
-mod storage_attributes;
-pub use storage_attributes::StorageAttributes;
+pub use storage::{checked_reader, checked_writer, validate_storage_capabilities};
 
 mod open_context;
 pub use open_context::OpenContext;

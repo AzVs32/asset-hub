@@ -1,11 +1,23 @@
 use super::*;
+use ah_vfs_storage::ContractViolation;
 use prost::Message;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodecError {
     InvalidData,
+    /// A recognized response contains a malformed typed payload.
+    InvalidPayload(ContractViolation),
     Decode(prost::DecodeError),
     TooLarge,
+}
+impl CodecError {
+    /// Preserve the response category across native and byte-oriented transports.
+    pub fn response_violation(&self) -> ContractViolation {
+        match self {
+            Self::InvalidPayload(cause) => *cause,
+            _ => ContractViolation::InvalidResponse,
+        }
+    }
 }
 impl std::fmt::Display for CodecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -25,7 +37,9 @@ impl std::error::Error for CodecError {
 impl From<CodecError> for Failure {
     fn from(error: CodecError) -> Self {
         Self::new(match error {
-            CodecError::InvalidData | CodecError::Decode(_) => FailureCode::InvalidRequest,
+            CodecError::InvalidPayload(_) | CodecError::InvalidData | CodecError::Decode(_) => {
+                FailureCode::InvalidRequest
+            }
             CodecError::TooLarge => FailureCode::TooLarge,
         })
     }
@@ -266,7 +280,9 @@ fn check_observed(value: &super::ObservedEntry) -> Result<()> {
     if value.id == 0 {
         return Err(CodecError::InvalidData);
     }
-    check_entry(field(&value.entry)?)
+    field(&value.entry)
+        .and_then(check_entry)
+        .map_err(|_| CodecError::InvalidPayload(ContractViolation::InvalidEntry))
 }
 
 pub fn validate_reply(reply: &Reply) -> Result<()> {
@@ -296,7 +312,8 @@ pub fn validate_reply(reply: &Reply) -> Result<()> {
         Value::Storage(v) => {
             field(&v.info)?;
         }
-        Value::Entry(v) => check_entry(v)?,
+        Value::Entry(v) => check_entry(v)
+            .map_err(|_| CodecError::InvalidPayload(ContractViolation::InvalidEntry))?,
         Value::OpenedLookup(v) => {
             if v.handle == 0 {
                 return Err(CodecError::InvalidData);
@@ -305,13 +322,16 @@ pub fn validate_reply(reply: &Reply) -> Result<()> {
         }
         Value::ObservedEntry(v) => check_observed(v)?,
         Value::Page(v) => {
-            field(&v.reported)?;
-            field(&v.completion)?;
+            if v.reported.is_none() || v.completion.is_none() {
+                return Err(CodecError::InvalidPayload(ContractViolation::InvalidPage));
+            }
         }
         Value::Names(_) if reply.data.len() > MAX_ATTRIBUTE_NAMES_BYTES => {
             return Err(CodecError::TooLarge);
         }
-        Value::Chunk(v) if v.eof != reply.data.is_empty() => return Err(CodecError::InvalidData),
+        Value::Chunk(v) if v.eof != reply.data.is_empty() || reply.data.len() > MAX_DATA_BYTES => {
+            return Err(CodecError::InvalidPayload(ContractViolation::InvalidStream));
+        }
         _ => {}
     }
     bound(reply.encoded_len(), &reply.data)

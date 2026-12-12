@@ -8,7 +8,7 @@ use crate::application::error::EntryError;
 use crate::application::mount_runtime::MountRuntime;
 use crate::application::port::Storage;
 use crate::application::session::{FileReadHandle, FileWriteHandle};
-use crate::domain::namespace::{Mount, MountTable, VirtualPath};
+use crate::domain::namespace::{Mount, MountResolution, MountTable, VirtualPath};
 use crate::resolve::LookupContext;
 use crate::resolve::StorageOperations;
 use crate::resolve::operand::{
@@ -44,10 +44,20 @@ impl EntryService {
 
     async fn open(
         &self,
-        table: &MountTable,
-        path: &VirtualPath,
-    ) -> Result<(StoragePath, Arc<dyn Storage>, Capabilities), EntryError> {
-        let resolution = table.resolve(path)?;
+        resolution: MountResolution<'_, '_>,
+        operation: Operation,
+    ) -> Result<(StoragePath, Arc<dyn Storage>), EntryError> {
+        self.open_checked(resolution, operation, |caps| caps.require(operation))
+            .await
+    }
+
+    // Reject unsupported requests even when the instance is offline.
+    async fn open_checked(
+        &self,
+        resolution: MountResolution<'_, '_>,
+        operation: Operation,
+        check: impl FnOnce(Capabilities) -> Result<(), Rejection>,
+    ) -> Result<(StoragePath, Arc<dyn Storage>), EntryError> {
         let reference = resolution.mount().driver_instance();
         let driver = self
             .runtime
@@ -55,21 +65,11 @@ impl EntryService {
             .get(reference.driver_key())
             .ok_or_else(|| EntryError::DriverNotRegistered(reference.driver_key().clone()))?;
         let relative = resolution.storage_path()?;
+        check(driver.info().capabilities()).map_err(|reason| {
+            StorageError::without_effects(operation, Failure::Rejected(reason), None)
+        })?;
         let storage = self.runtime.storage(reference, driver.as_ref()).await?;
-        Ok((relative, storage, driver.info().capabilities()))
-    }
-
-    fn require(operation: Operation, supported: bool) -> Result<(), EntryError> {
-        if supported {
-            Ok(())
-        } else {
-            Err(StorageError::without_effects(
-                operation,
-                Failure::Rejected(Rejection::Unsupported),
-                None,
-            )
-            .into())
-        }
+        Ok((relative, storage))
     }
 
     /// Driver-wide capabilities for the resolved mount. No instance is opened and
@@ -100,12 +100,15 @@ impl EntryService {
         }
     }
 
-    fn protect(table: &MountTable, path: &VirtualPath) -> Result<(), EntryError> {
-        table.resolve(path)?;
+    fn protect<'m, 'p>(
+        table: &'m MountTable,
+        path: &'p VirtualPath,
+    ) -> Result<MountResolution<'m, 'p>, EntryError> {
+        let resolution = table.resolve(path)?;
         if !matches!(Self::classify(table, path), NamespaceEntry::Backend) {
             return Err(EntryError::MountBoundary(path.clone()));
         }
-        Ok(())
+        Ok(resolution)
     }
 
     /// Retrieve backend metadata, or a synthetic directory leading to submounts.
@@ -113,13 +116,12 @@ impl EntryService {
     /// inside the selected instance, and the final link is preserved.
     pub async fn stat_entry(&self, path: &VirtualPath) -> Result<EntryView, EntryError> {
         let table = self.runtime.table().await?;
-        table.resolve(path)?;
+        let resolution = table.resolve(path)?;
         let namespace = Self::classify(&table, path);
         if matches!(namespace, NamespaceEntry::SyntheticDir) {
             return Ok(EntryView::dir(path.clone(), EntryOrigin::SyntheticDir));
         }
-        let (relative, storage, capabilities) = self.open(&table, path).await?;
-        Self::require(Operation::Stat, capabilities.stat())?;
+        let (relative, storage) = self.open(resolution, Operation::Stat).await?;
         let entry = storage
             .stat_entry(
                 StatOperand::new(relative.to_rooted_expr(), SymlinkAction::Preserve),
@@ -139,7 +141,7 @@ impl EntryService {
     /// as-is, including for dangling links.
     pub async fn read_link(&self, path: &VirtualPath) -> Result<LinkTarget, EntryError> {
         let table = self.runtime.table().await?;
-        table.resolve(path)?;
+        let resolution = table.resolve(path)?;
         if !matches!(Self::classify(&table, path), NamespaceEntry::Backend) {
             return Err(StorageError::without_effects(
                 Operation::ReadLink,
@@ -148,8 +150,7 @@ impl EntryService {
             )
             .into());
         }
-        let (relative, storage, capabilities) = self.open(&table, path).await?;
-        Self::require(Operation::ReadLink, capabilities.read_link())?;
+        let (relative, storage) = self.open(resolution, Operation::ReadLink).await?;
         Ok(crate::resolve::read_link(
             storage.as_ref(),
             relative.to_rooted_expr(),
@@ -188,61 +189,63 @@ impl EntryService {
                 (cursor.storage.clone(), cursor.directory.clone())
             }
             None => {
-                let (relative, storage, capabilities) = self.open(&table, path).await?;
-                Self::require(Operation::List, capabilities.list())?;
+                let synthetic =
+                    matches!(Self::classify(&table, path), NamespaceEntry::SyntheticDir);
+                let (relative, storage) = self
+                    .open_checked(table.resolve(path)?, Operation::List, |caps| {
+                        caps.require(Operation::List)?;
+                        if synthetic {
+                            caps.require(Operation::Stat)?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
                 let context = LookupContext::default();
                 let request = ListOperand::new(
                     ListOperandTarget::Path(relative.to_rooted_expr()),
                     query.size,
                 );
-                let directory =
-                    if matches!(Self::classify(&table, path), NamespaceEntry::SyntheticDir) {
-                        Self::require(Operation::List, capabilities.stat())?;
-                        match storage
-                            .stat_entry(
-                                StatOperand::new(
-                                    relative.to_rooted_expr(),
-                                    SymlinkAction::Preserve,
-                                ),
-                                context.clone(),
-                            )
-                            .await
+                let directory = if synthetic {
+                    match storage
+                        .stat_entry(
+                            StatOperand::new(relative.to_rooted_expr(), SymlinkAction::Preserve),
+                            context.clone(),
+                        )
+                        .await
+                    {
+                        // Merge a synthetic directory only with its own backend
+                        // address. An intermediate link can resolve elsewhere.
+                        Ok(entry)
+                            if entry.entry_type() == EntryType::Directory
+                                && entry.path() == &relative =>
                         {
-                            // Merge a synthetic directory only with its own backend
-                            // address. An intermediate link can resolve elsewhere.
-                            Ok(entry)
-                                if entry.entry_type() == EntryType::Directory
-                                    && entry.path() == &relative =>
-                            {
-                                let selection = storage.select_directory(&request, context).await?;
-                                // The resolver already checked the backend's selection against its
-                                // own observation. This compares two independent observations.
-                                if selection.address() != entry.path() {
-                                    return Err(StorageError::without_effects(
-                                        Operation::List,
-                                        Failure::Rejected(Rejection::Conflict),
-                                        None,
-                                    )
-                                    .into());
-                                }
-                                Some(selection)
+                            let selection = storage.select_directory(&request, context).await?;
+                            // The resolver already checked the backend's selection against its
+                            // own observation. This compares two independent observations.
+                            if selection.address() != entry.path() {
+                                return Err(StorageError::without_effects(
+                                    Operation::List,
+                                    Failure::Rejected(Rejection::Conflict),
+                                    None,
+                                )
+                                .into());
                             }
-                            Ok(_) => None,
-                            Err(error)
-                                if matches!(
-                                    error.failure(),
-                                    Failure::Rejected(
-                                        Rejection::NotFound | Rejection::NotDirectory
-                                    )
-                                ) =>
-                            {
-                                None
-                            }
-                            Err(error) => return Err(error.into()),
+                            Some(selection)
                         }
-                    } else {
-                        Some(storage.select_directory(&request, context).await?)
-                    };
+                        Ok(_) => None,
+                        Err(error)
+                            if matches!(
+                                error.failure(),
+                                Failure::Rejected(Rejection::NotFound | Rejection::NotDirectory)
+                            ) =>
+                        {
+                            None
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    Some(storage.select_directory(&request, context).await?)
+                };
                 (storage, directory)
             }
         };
@@ -380,21 +383,12 @@ impl EntryService {
             )
             .into());
         }
-        let reference = resolution.mount().driver_instance();
-        let driver = self
-            .runtime
-            .drivers
-            .get(reference.driver_key())
-            .ok_or_else(|| EntryError::DriverNotRegistered(reference.driver_key().clone()))?;
-        let request = ReadOperand::new(resolution.storage_path()?.to_rooted_expr(), request.range);
-        driver
-            .info()
-            .capabilities()
-            .require_read_range(request.range())
-            .map_err(|reason| {
-                StorageError::without_effects(Operation::Read, Failure::Rejected(reason), None)
-            })?;
-        let storage = self.runtime.storage(reference, driver.as_ref()).await?;
+        let (relative, storage) = self
+            .open_checked(resolution, Operation::Read, |caps| {
+                caps.require_read_range(request.range)
+            })
+            .await?;
+        let request = ReadOperand::new(relative.to_rooted_expr(), request.range);
         let reader = storage.read_file(request, LookupContext::default()).await?;
         Ok(FileReadHandle::new(reader, storage.chunk_size()))
     }
@@ -405,27 +399,14 @@ impl EntryService {
         request: WriteFileRequest,
     ) -> Result<FileWriteHandle, EntryError> {
         let table = self.runtime.table().await?;
-        Self::protect(&table, &request.path)?;
-        let resolution = table.resolve(&request.path)?;
-        let reference = resolution.mount().driver_instance();
-        let driver = self
-            .runtime
-            .drivers
-            .get(reference.driver_key())
-            .ok_or_else(|| EntryError::DriverNotRegistered(reference.driver_key().clone()))?;
-        let operation = WriteOperand::new(
-            resolution.storage_path()?.to_rooted_expr(),
-            request.mode,
-            request.publication,
-        );
-        driver
-            .info()
-            .capabilities()
-            .require_write_mode(operation.mode(), operation.publication())
-            .map_err(|reason| {
-                StorageError::without_effects(Operation::Write, Failure::Rejected(reason), None)
-            })?;
-        let storage = self.runtime.storage(reference, driver.as_ref()).await?;
+        let resolution = Self::protect(&table, &request.path)?;
+        let (relative, storage) = self
+            .open_checked(resolution, Operation::Write, |caps| {
+                caps.require_write_mode(request.mode, request.publication)
+            })
+            .await?;
+        let operation =
+            WriteOperand::new(relative.to_rooted_expr(), request.mode, request.publication);
         let writer = storage
             .write_file(operation, LookupContext::default())
             .await?;
@@ -440,24 +421,10 @@ impl EntryService {
     /// Mount points and their ancestors remain protected for recursive requests.
     pub async fn create_dir(&self, request: CreateDirRequest) -> Result<EntryView, EntryError> {
         let table = self.runtime.table().await?;
-        Self::protect(&table, &request.path)?;
-        let resolution = table.resolve(&request.path)?;
-        let reference = resolution.mount().driver_instance();
-        let driver = self
-            .runtime
-            .drivers
-            .get(reference.driver_key())
-            .ok_or_else(|| EntryError::DriverNotRegistered(reference.driver_key().clone()))?;
-        Self::require(
-            Operation::CreateDirectory,
-            driver.info().capabilities().directories().can_create(),
-        )?;
-        let mut operand = resolution.storage_path()?.to_rooted_expr();
-        if request.trailing_slash {
-            operand = operand.with_trailing_slash();
-        }
+        let resolution = Self::protect(&table, &request.path)?;
+        let (relative, storage) = self.open(resolution, Operation::CreateDirectory).await?;
+        let operand = mutation_operand(relative, request.trailing_slash);
         let operation = crate::resolve::operand::CreateDirectoryOperand::new(operand, request.mode);
-        let storage = self.runtime.storage(reference, driver.as_ref()).await?;
         let entry = storage
             .create_dir(operation, LookupContext::default())
             .await?;
@@ -467,9 +434,8 @@ impl EntryService {
     /// Remove one backend entry while preserving VFS mount boundaries.
     pub async fn remove_entry(&self, request: RemoveEntryRequest) -> Result<(), EntryError> {
         let table = self.runtime.table().await?;
-        Self::protect(&table, &request.path)?;
-        let (relative, storage, capabilities) = self.open(&table, &request.path).await?;
-        Self::require(Operation::Remove, capabilities.remove())?;
+        let resolution = Self::protect(&table, &request.path)?;
+        let (relative, storage) = self.open(resolution, Operation::Remove).await?;
         let operand = mutation_operand(relative, request.trailing_slash);
         let remove = RemoveOperand::new(operand, request.kind)
             .map_err(|_| protected_root(Operation::Remove))?;
@@ -481,19 +447,17 @@ impl EntryService {
     /// Rename within one mount. Cross-mount moves and changes containing mounts are rejected.
     pub async fn move_entry(&self, request: MoveEntryRequest) -> Result<EntryView, EntryError> {
         let table = self.runtime.table().await?;
-        Self::protect(&table, &request.source)?;
-        Self::protect(&table, &request.destination)?;
-        let source = table.resolve(&request.source)?;
-        let destination = table.resolve(&request.destination)?;
+        let source = Self::protect(&table, &request.source)?;
+        let destination = Self::protect(&table, &request.destination)?;
         if source.mount().id() != destination.mount().id() {
             return Err(EntryError::CrossMountMove);
         }
         let destination = mutation_operand(destination.storage_path()?, request.destination_slash);
-        let (source, storage, capabilities) = self.open(&table, &request.source).await?;
-        Self::require(
-            Operation::Rename,
-            capabilities.rename().supports(request.mode),
-        )?;
+        let (source, storage) = self
+            .open_checked(source, Operation::Rename, |caps| {
+                caps.require_rename_mode(request.mode)
+            })
+            .await?;
         let source = mutation_operand(source, request.source_slash);
         let rename = RenameOperand::new(source, destination, request.mode)
             .map_err(|_| protected_root(Operation::Rename))?;
@@ -510,27 +474,21 @@ impl EntryService {
         let path = VirtualPath::parse(operand)?;
         let operation = action.operation();
         let table = self.runtime.table().await?;
-        if operation.may_mutate() {
-            Self::protect(&table, &path)?;
-        }
-        if matches!(Self::classify(&table, &path), NamespaceEntry::SyntheticDir) {
-            Self::require(operation, false)?;
-        }
-        let resolution = table.resolve(&path)?;
-        let reference = resolution.mount().driver_instance();
-        let driver = self
-            .runtime
-            .drivers
-            .get(reference.driver_key())
-            .ok_or_else(|| EntryError::DriverNotRegistered(reference.driver_key().clone()))?;
-        Self::require(operation, driver.info().capabilities().supports(operation))?;
-        let operand = mutation_operand(resolution.storage_path()?, operand.ends_with('/'));
-        let storage = self.runtime.storage(reference, driver.as_ref()).await?;
-        if storage.attributes().is_none() {
-            return Err(EntryError::InvalidStorageResponse(
-                "missing attribute interface",
-            ));
-        }
+        let resolution = if operation.may_mutate() {
+            Self::protect(&table, &path)?
+        } else {
+            if matches!(Self::classify(&table, &path), NamespaceEntry::SyntheticDir) {
+                return Err(StorageError::without_effects(
+                    operation,
+                    Failure::Rejected(Rejection::Unsupported),
+                    None,
+                )
+                .into());
+            }
+            table.resolve(&path)?
+        };
+        let (relative, storage) = self.open(resolution, operation).await?;
+        let operand = mutation_operand(relative, operand.ends_with('/'));
         let result =
             crate::resolve::attribute(storage.as_ref(), operand, LookupContext::default(), action)
                 .await?;

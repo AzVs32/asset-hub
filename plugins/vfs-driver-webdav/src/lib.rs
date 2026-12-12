@@ -41,12 +41,15 @@ fn path(context: &api::ErrorContext, value: &str) -> Result<()> {
         .map_err(|_| context.failure(Failure::Rejected(Rejection::UnsupportedName)))
 }
 fn capabilities() -> ah_vfs_storage::Capabilities {
-    use ah_vfs_storage::{Capabilities, DirectorySupport, ReadSupport, WriteModes, WriteSupport};
+    use ah_vfs_storage::{Capabilities, DirectorySupport, Publication, ReadSupport, WriteSupport};
     Capabilities::default()
         .with_stat(true)
         .with_list(true)
         .with_read(ReadSupport::Range)
-        .with_write(WriteSupport::staged(WriteModes::Both, false))
+        .with_write(WriteSupport {
+            create_new: Some(Publication::Staged),
+            create_or_replace: Some(Publication::Staged),
+        })
         .with_directories(DirectorySupport::hierarchical(true, true))
 }
 
@@ -134,6 +137,10 @@ struct WebdavStorage {
     directory_generation: [u8; 16],
 }
 impl GuestStorage for WebdavStorage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        capabilities()
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::new(CHUNK_SIZE as usize).unwrap_or(NonZeroUsize::MIN)
     }
@@ -149,7 +156,7 @@ impl GuestStorage for WebdavStorage {
     fn resume_directory(
         &self,
         cursor: &ah_vfs_storage::DirectoryCursor,
-    ) -> Result<ah_vfs_storage::DirectorySelection> {
+    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
         self.client
             .for_operation(Operation::List)
             .resume_directory(cursor, &self.directory_generation)
@@ -157,7 +164,7 @@ impl GuestStorage for WebdavStorage {
 
     fn list_page(
         &self,
-        bound: &ah_vfs_storage::BoundListRequest,
+        bound: &ah_vfs_storage::adapter::BoundListRequest,
     ) -> Result<ah_vfs_storage::DirectoryPage> {
         self.client
             .for_operation(Operation::List)
@@ -260,7 +267,7 @@ impl api::GuestLookup for WebdavLookup {
         &self,
         id: u64,
         request: ah_vfs_storage::ListRequest,
-    ) -> Result<ah_vfs_storage::DirectorySelection> {
+    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
         let (entry, metadata) = self.bindings.get(id)?;
         if entry.path() != request.directory() || request.after().is_some() {
             return Err(self.client.context.failure(Failure::InvalidBinding));

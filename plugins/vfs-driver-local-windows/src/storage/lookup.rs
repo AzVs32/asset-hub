@@ -5,10 +5,10 @@ use ah_vfs::application::port::{
     StorageFileWriter, StorageFuture,
 };
 use ah_vfs_storage::{
-    BackendFailure, CreateDirectoryRequest, DirectorySelection, Entry, EntryName, EntryType,
-    Failure, LinkTarget, ListRequest, Operation, ReadRequest, Rejection, RemoveRequest,
-    RenameDestination, RenameMode, RenameRequest, StatRequest, StorageError, StoragePath,
-    WriteRequest,
+    BackendFailure, CreateDirectoryRequest, Entry, EntryName, EntryType, Failure, LinkTarget,
+    ListRequest, Operation, ReadRequest, Rejection, RemoveRequest, RenameMode, RenameRequest,
+    StatRequest, StorageError, StoragePath, WriteRequest,
+    adapter::{DirectorySelection, RenameDestination},
 };
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions, OpenOptionsExt};

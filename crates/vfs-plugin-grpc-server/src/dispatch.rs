@@ -2,8 +2,8 @@
 use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
 use ah_vfs::application::port::*;
 use ah_vfs::domain::InstanceId;
-use ah_vfs_storage::ContractViolation;
 use ah_vfs_storage::{BackendFailure, EntryName, Failure, Operation, Rejection, StorageError};
+use ah_vfs_storage::{ContractViolation, adapter::EntryExpectation};
 use futures_util::FutureExt;
 use std::{
     collections::HashMap,
@@ -483,7 +483,7 @@ impl Generation {
             let context = OpenContext::new(id(&raw)?, c::request_object(Some(config))?.into());
             let capacity = self.reserve()?;
             let storage = self.driver.open(context).await?;
-            validate_storage_extensions(self.driver.info().capabilities(), storage.as_ref())?;
+            validate_storage_capabilities(self.driver.info().capabilities(), storage.as_ref())?;
             let chunk_size = u32::try_from(storage.chunk_size().get())
                 .map_err(c::protocol_violation_with_source)?;
             if chunk_size as usize > p::MAX_DATA_BYTES {
@@ -615,7 +615,12 @@ impl Session {
                     }
                     Ok(_) => {
                         self.resources.lock().await.readers.remove(&handle);
-                        return Err(c::storage_protocol_violation(Operation::Read).into());
+                        return Err(StorageError::without_effects(
+                            Operation::Read,
+                            Failure::Contract(ContractViolation::InvalidStream),
+                            None,
+                        )
+                        .into());
                     }
                     Err(error) => {
                         self.resources.lock().await.readers.remove(&handle);
@@ -825,10 +830,12 @@ impl Session {
         let value = match command {
             Execution::Stat(target, request) => {
                 let (slot, entry) = lookup.target(target)?;
+                let expected = EntryExpectation::for_stat(entry.entry());
                 let entry = lookup
                     .backend
                     .execute_stat(slot.as_ref().map(ResolvedSlot::as_slot), &entry, request)
                     .await?;
+                expected.validate(&entry)?;
                 Value::Entry(c::entry(op, entry)?)
             }
             Execution::Read(slot, request) => {
@@ -836,7 +843,9 @@ impl Session {
                 let slot = lookup.slot(slot)?;
                 let capacity = self.generation.reserve().map_err(|_| lookup_capacity(op))?;
                 let handle = self.resources.lock().await.allocate(op)?;
+                let range = request.range();
                 let reader = lookup.backend.execute_read(slot.as_slot(), request).await?;
+                let reader = checked_reader(reader, range);
                 self.resources.lock().await.readers.insert(
                     handle,
                     Slot {
@@ -851,6 +860,7 @@ impl Session {
                 let slot = lookup.slot(slot)?;
                 let capacity = self.generation.reserve().map_err(|_| lookup_capacity(op))?;
                 let handle = self.resources.lock().await.allocate(op)?;
+                let path = request.path().clone();
                 let writer = lookup
                     .backend
                     .execute_write(slot.as_slot(), request)
@@ -858,7 +868,7 @@ impl Session {
                 self.resources.lock().await.writers.insert(
                     handle,
                     Slot {
-                        value: Arc::new(Mutex::new(writer)),
+                        value: Arc::new(Mutex::new(checked_writer(writer, path))),
                         _capacity: capacity,
                     },
                 );
@@ -870,10 +880,12 @@ impl Session {
                     return Err(lookup_capacity(op).into());
                 }
                 let id = self.resources.lock().await.next_id(op)?;
+                let expected = EntryExpectation::for_directory(request.path().clone());
                 let entry = lookup
                     .backend
                     .execute_create_directory(slot.as_slot(), request)
                     .await?;
+                expected.validate(entry.entry())?;
                 Value::ObservedEntry(lookup.insert(id, entry).map_err(|error| {
                     StorageError::after_dispatch(op, error.failure(), Some(Box::new(error)))
                 })?)
@@ -890,20 +902,40 @@ impl Session {
                 capabilities.require_rename(&request).map_err(admission)?;
                 let source = lookup.slot(source)?;
                 let destination = lookup.slot(destination)?;
+                let observed = source.entry.as_ref().ok_or_else(|| {
+                    StorageError::without_effects(op, Failure::InvalidBinding, None)
+                })?;
+                let expected = EntryExpectation::for_rename(
+                    request.destination().clone(),
+                    observed.entry().entry_type(),
+                    capabilities.mutation_binding(),
+                );
                 let entry = lookup
                     .backend
                     .execute_rename(source.as_slot(), destination.as_slot(), request)
                     .await?;
+                expected.validate(&entry)?;
                 Value::Entry(
                     c::entry(op, entry).map_err(|error| c::response_error(op, true, error))?,
                 )
             }
             Execution::SelectDirectory(target, request) => {
                 let (slot, entry) = lookup.target(target)?;
+                request
+                    .check_target(entry.entry().entry_type())
+                    .map_err(admission)?;
                 let selection = lookup
                     .backend
                     .select_directory(slot.as_ref().map(ResolvedSlot::as_slot), &entry, request)
                     .await?;
+                if selection.address() != entry.entry().path() {
+                    return Err(StorageError::without_effects(
+                        op,
+                        Failure::Contract(ContractViolation::InvalidPage),
+                        None,
+                    )
+                    .into());
+                }
                 Value::SelectedDirectory(p::encode_selection(&selection))
             }
         };
@@ -927,14 +959,19 @@ impl Session {
                     .map_err(|_| LifecycleError::new(LifecycleFailure::InvalidRequest))?;
                 let selection = s.resume_directory(&cursor).await?;
                 if &selection != cursor.selection() {
-                    return Err(c::storage_protocol_violation(Operation::List).into());
+                    return Err(StorageError::without_effects(
+                        operation,
+                        Failure::Contract(ContractViolation::InvalidPage),
+                        None,
+                    )
+                    .into());
                 }
                 Value::SelectedDirectory(p::encode_selection(&selection))
             }
             p::StorageOp::List(wire) => {
                 let (request, selection) = p::decode_list(wire)
                     .map_err(|_| LifecycleError::new(LifecycleFailure::InvalidRequest))?;
-                let bound = request.bind_selection(selection).map_err(|cause| {
+                let bound = request.into_bound(selection).map_err(|cause| {
                     StorageError::without_effects(
                         Operation::List,
                         Failure::InvalidBinding,
@@ -950,7 +987,7 @@ impl Session {
                     )
                 })?;
                 return p::encode_page(page).map_err(|cause| {
-                    c::storage_protocol_violation_with_source(Operation::List, cause).into()
+                    StorageError::without_effects(operation, Failure::Contract(cause), None).into()
                 });
             }
             attribute @ (p::StorageOp::GetPermissions(_)
