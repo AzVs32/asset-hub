@@ -1,6 +1,7 @@
 use ah_vfs::application::dto::DirQuery;
 use ah_vfs_storage::{
-    DirectoryCursor, DirectoryIdentity, DirectorySelection, EntryName, PageSize, StoragePath,
+    DirectoryCursor, EntryName, PageSize, StoragePath,
+    adapter::{DirectoryIdentity, DirectorySelection},
 };
 
 #[test]

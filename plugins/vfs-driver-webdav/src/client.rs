@@ -395,7 +395,7 @@ impl Client {
         &self,
         metadata: &Metadata,
         generation: &[u8; 16],
-    ) -> Result<ah_vfs_storage::DirectorySelection> {
+    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
         if metadata.entry.entry_type() != EntryType::Directory {
             return Err(self
                 .context
@@ -406,7 +406,7 @@ impl Client {
                 self.context
                     .failure(Failure::Rejected(Rejection::Unsupported))
             })?;
-        Ok(ah_vfs_storage::DirectorySelection::from_lookup(
+        Ok(ah_vfs_storage::adapter::DirectorySelection::from_lookup(
             metadata.entry.path().clone(),
             identity,
         ))
@@ -416,7 +416,7 @@ impl Client {
         &self,
         cursor: &ah_vfs_storage::DirectoryCursor,
         generation: &[u8; 16],
-    ) -> Result<ah_vfs_storage::DirectorySelection> {
+    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
         let stale = || {
             self.context
                 .failure(Failure::Backend(BackendFailure::Stale))
@@ -449,7 +449,7 @@ impl Client {
 
     pub fn list_page(
         &self,
-        bound: &ah_vfs_storage::BoundListRequest,
+        bound: &ah_vfs_storage::adapter::BoundListRequest,
         generation: &[u8; 16],
     ) -> Result<ah_vfs_storage::DirectoryPage> {
         let context = &self.context;
@@ -709,7 +709,7 @@ fn entry(
 fn directory_identity(
     generation: &[u8; 16],
     resource_id: Option<&str>,
-) -> Option<ah_vfs_storage::DirectoryIdentity> {
+) -> Option<ah_vfs_storage::adapter::DirectoryIdentity> {
     use sha2::{Digest, Sha256};
     let resource_id = resource_id?;
     if resource_id.len() > 4096 || Url::parse(resource_id).is_err() {
@@ -719,7 +719,7 @@ fn directory_identity(
     hash.update(generation);
     hash.update(resource_id.as_bytes());
     let hash = hash.finalize();
-    Some(ah_vfs_storage::DirectoryIdentity::from_bytes(
+    Some(ah_vfs_storage::adapter::DirectoryIdentity::from_bytes(
         hash[..16].try_into().ok()?,
     ))
 }

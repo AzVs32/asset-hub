@@ -10,10 +10,8 @@
 //!
 //! # Protocol conversion
 //! Encode storage values explicitly and reconstruct them through validated
-//! constructors. The original write tag `REPLACE` permits creation when absent.
-//! Uniform atomic guarantees use `ATOMIC_PUBLISH`. Asymmetric guarantees
-//! add only the relevant optional mode tag, so older readers conservatively
-//! offer staged publication.
+//! constructors. Each supported write mode has one tag specifying its
+//! strongest publication guarantee. An omitted mode is unsupported.
 //!
 //! - **Timestamps.** Represent a present [`std::time::SystemTime`] as signed
 //!   64-bit seconds since the Unix epoch and unsigned nanoseconds in
@@ -34,10 +32,9 @@
 //!   in a request fail before dispatch. A known operation that the executor
 //!   does not support is [`ah_vfs_storage::Rejection::Unsupported`]. Unknown tags in a
 //!   response, including entry kinds, failures or mutation outcomes, are
-//!   invalid responses. Unknown mandatory capabilities, unknown values in
-//!   known capability fields and invalid combinations are
-//!   [`ah_vfs_storage::ContractViolation::InvalidDeclaration`]. Ignore an unknown extension
-//!   only when the negotiated schema marks it optional and independent of
+//!   invalid responses. Unknown, unspecified, duplicate or conflicting
+//!   storage capabilities are [`ah_vfs_storage::ContractViolation::InvalidDeclaration`].
+//!   Ignore an unknown feature only when it is optional and independent of
 //!   known guarantees. On encode, fail if the negotiated schema cannot
 //!   represent a value. Rust discriminants and display strings are not tags.
 //! - **Addresses.** Decode canonical addresses with [`ah_vfs_storage::StoragePath::parse`].
@@ -54,7 +51,7 @@
 //!   mutation has been dispatched, an invalid reply leaves its effects
 //!   unknown unless independently established.
 //! - **Collections.** Decode a page with [`ah_vfs_storage::DirectoryPage::from_parts`]
-//!   against an independently established [`ah_vfs_storage::BoundListRequest`]. Validate the
+//!   against an independently established [`ah_vfs_storage::adapter::BoundListRequest`]. Validate the
 //!   reported address, exact identity bytes, entries and explicit end or
 //!   continuation marker before deriving a cursor from the response.
 //!   An incoming continuation must refer to an independently verified
@@ -72,7 +69,7 @@
 //!   enforce its allocation budget.
 //!
 pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/assethub.vfs.v15.rs"));
+    include!(concat!(env!("OUT_DIR"), "/assethub.vfs.v16.rs"));
 }
 pub use wire::*;
 pub use wire::{reply::Result as Value, request::Operation, storage_call::Operation as StorageOp};
@@ -97,7 +94,7 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "
 /// JSON values at application/configuration boundaries, never a wire message.
 pub type JsonObject = std::collections::BTreeMap<String, serde_json::Value>;
 
-pub const PROTOCOL_MAJOR: u32 = 15;
+pub const PROTOCOL_MAJOR: u32 = 16;
 pub const PROTOCOL_MINOR: u32 = 0;
 pub const MAX_CONTROL_BYTES: usize = 1024 * 1024;
 pub const MAX_DATA_BYTES: usize = 8 * 1024 * 1024;
@@ -125,8 +122,7 @@ pub fn description_header(generation: String) -> Description {
     }
 }
 
-/// Selected backward-compatible protocol revision. Minor revisions may add
-/// optional data but cannot change existing operation meanings or encodings.
+/// Validated protocol revision and agreed optional features.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NegotiatedProtocol {
     pub major: u32,
@@ -137,7 +133,7 @@ pub struct NegotiatedProtocol {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum IncompatiblePlugin {
-    MajorVersion,
+    Version,
     RequiredFeature,
     SchemaProfile,
     HostCapabilities(Vec<String>),
@@ -146,7 +142,7 @@ pub enum IncompatiblePlugin {
 impl std::fmt::Display for IncompatiblePlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MajorVersion => f.write_str("incompatible plugin protocol major version"),
+            Self::Version => f.write_str("unexpected plugin protocol revision"),
             Self::RequiredFeature => f.write_str("unsupported required plugin feature"),
             Self::SchemaProfile => f.write_str("unsupported plugin schema profile"),
             Self::HostCapabilities(missing) => {
@@ -181,8 +177,8 @@ pub fn negotiate(
 pub fn negotiate_protocol(
     description: &Description,
 ) -> Result<NegotiatedProtocol, IncompatiblePlugin> {
-    if description.major != PROTOCOL_MAJOR {
-        return Err(IncompatiblePlugin::MajorVersion);
+    if description.major != PROTOCOL_MAJOR || description.minor != PROTOCOL_MINOR {
+        return Err(IncompatiblePlugin::Version);
     }
     if description.required_features.iter().any(|feature| {
         !PROTOCOL_FEATURES.contains(&feature.as_str()) || !description.features.contains(feature)
@@ -194,7 +190,6 @@ pub fn negotiate_protocol(
     }
     Ok(NegotiatedProtocol {
         major: PROTOCOL_MAJOR,
-        // This major defines only minor revision zero.
         minor: PROTOCOL_MINOR,
         features: description
             .features

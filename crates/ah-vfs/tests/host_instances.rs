@@ -15,8 +15,8 @@ use ah_vfs::domain::namespace::{ChildMountPolicy, VirtualPath};
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository;
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::Capabilities;
-use ah_vfs_storage::{Failure, Rejection};
+use ah_vfs_storage::{Capabilities, Operation};
+mod common;
 use std::{
     collections::BTreeMap,
     num::{NonZeroU32, NonZeroUsize},
@@ -224,7 +224,7 @@ fn info(version: u32, secret: bool) -> TestResult<DriverInfo> {
         .name("Host test".into())
         .version(semver::Version::new(1, 0, 0))
         .child_mount_policy(ChildMountPolicy::Allow)
-        .capabilities(Capabilities::default())
+        .capabilities(ProbeStorage::supported_capabilities())
         .instance_config_schema(schema(secret))
         .instance_config_version(NonZeroU32::new(version).ok_or("version")?)
         .build())
@@ -235,8 +235,21 @@ struct HostedDriver {
     opens: AtomicUsize,
     seen: Mutex<Option<InstanceConfig>>,
 }
-struct EmptyStorage;
-impl Storage for EmptyStorage {
+struct ProbeStorage;
+impl ProbeStorage {
+    fn supported_capabilities() -> Capabilities {
+        Capabilities::default().with_stat(true)
+    }
+}
+impl Storage for ProbeStorage {
+    fn capabilities(&self) -> Capabilities {
+        Self::supported_capabilities()
+    }
+
+    fn begin_lookup(&self, operation: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {
+        Box::pin(async move { Ok(Box::new(common::TestLookup::new(operation, 1)) as _) })
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::MIN
     }
@@ -252,7 +265,7 @@ impl Driver for HostedDriver {
         Box::pin(async move {
             self.opens.fetch_add(1, Ordering::SeqCst);
             *self.seen.lock().map_err(|_| invalid())? = Some(context.config().clone());
-            Ok(Arc::new(EmptyStorage) as Arc<dyn Storage>)
+            Ok(Arc::new(ProbeStorage) as Arc<dyn Storage>)
         })
     }
 }
@@ -355,10 +368,7 @@ async fn host_lifecycle_encrypts_nested_secrets_and_passes_decrypted_open_contex
         Some(&"password-value-private".into())
     );
     let entries = EntryService::new(f.runtime.clone());
-    assert!(
-        matches!(entries.stat_entry(&VirtualPath::parse("/probe")?).await,
-        Err(error) if error.storage_error().is_some_and(|error| error.failure() == Failure::Rejected(Rejection::Unsupported)))
-    );
+    entries.stat_entry(&VirtualPath::parse("/probe")?).await?;
     let mut fields = config().into_object();
     fields.insert("label".into(), "second".into());
     service.update_instance(&reference, fields.into()).await?;
@@ -366,11 +376,18 @@ async fn host_lifecycle_encrypts_nested_secrets_and_passes_decrypted_open_contex
     assert_eq!(changed.config_version(), 1);
     assert_eq!(changed.revision(), 2);
     assert!(changed.updated_at() > record.updated_at());
-    assert!(
-        matches!(entries.stat_entry(&VirtualPath::parse("/probe")?).await,
-        Err(error) if error.storage_error().is_some_and(|error| error.failure() == Failure::Rejected(Rejection::Unsupported)))
-    );
+    entries.stat_entry(&VirtualPath::parse("/probe")?).await?;
     assert_eq!(f.driver.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        f.driver
+            .seen
+            .lock()
+            .map_err(|_| "lock")?
+            .as_ref()
+            .ok_or("reopened")?
+            .get("label"),
+        Some(&"second".into())
+    );
     let mut fields = config().into_object();
     fields.insert("endpoint".into(), "changed".into());
     assert!(

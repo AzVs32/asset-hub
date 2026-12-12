@@ -7,7 +7,7 @@ pub(crate) fn decode_write_policy(
 ) -> Result<(WriteMode, Publication), LookupValueError> {
     let mode = match super::WriteMode::try_from(mode) {
         Ok(super::WriteMode::CreateNew) => WriteMode::CreateNew,
-        Ok(super::WriteMode::Replace) => WriteMode::CreateOrReplace,
+        Ok(super::WriteMode::CreateOrReplace) => WriteMode::CreateOrReplace,
         _ => return Err(LookupValueError::Policy),
     };
     let publication = match super::Publication::try_from(publication) {

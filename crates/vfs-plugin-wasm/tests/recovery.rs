@@ -18,7 +18,7 @@ fn fixture(prepare: &str, initialize: &str, stat: &str, commit: &str) -> Result<
     let capabilities = vec![
         p::Capability::Stat as i32,
         p::Capability::RangeRead as i32,
-        p::Capability::WriteNew as i32,
+        p::Capability::CreateNewStaged as i32,
     ];
     let description = p::Description {
         major: p::PROTOCOL_MAJOR,

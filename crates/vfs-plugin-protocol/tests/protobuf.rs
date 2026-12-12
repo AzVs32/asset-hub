@@ -204,7 +204,7 @@ fn bounds_apply_to_control_data_and_nested_configuration() {
 fn exported_descriptor_contains_the_complete_language_independent_contract() -> Result {
     let descriptor = prost_types::FileDescriptorSet::decode(p::FILE_DESCRIPTOR_SET)?;
     let file = descriptor.file.first().ok_or("schema")?;
-    assert_eq!(file.package.as_deref(), Some("assethub.vfs.v15"));
+    assert_eq!(file.package.as_deref(), Some("assethub.vfs.v16"));
     assert!(
         file.message_type
             .iter()
@@ -269,11 +269,11 @@ fn exported_descriptor_contains_the_complete_language_independent_contract() -> 
     for method in &file.service.first().ok_or("Plugin")?.method {
         assert_eq!(
             method.input_type.as_deref(),
-            Some(".assethub.vfs.v15.Request")
+            Some(".assethub.vfs.v16.Request")
         );
         assert_eq!(
             method.output_type.as_deref(),
-            Some(".assethub.vfs.v15.Reply")
+            Some(".assethub.vfs.v16.Reply")
         );
     }
     Ok(())
@@ -315,16 +315,21 @@ fn base_contract_negotiates_without_optional_features_but_requires_the_schema_pr
 }
 
 #[test]
-fn instance_capability_protocol_versions_are_rejected() {
-    for major in [1, 2] {
+fn only_the_current_protocol_revision_is_accepted() {
+    for (major, minor) in [
+        (15, 0),
+        (p::PROTOCOL_MAJOR + 1, 0),
+        (p::PROTOCOL_MAJOR, p::PROTOCOL_MINOR + 1),
+    ] {
         let description = p::Description {
             major,
+            minor,
             instance_schema_profile: p::INSTANCE_SCHEMA_PROFILE.into(),
             ..Default::default()
         };
         assert_eq!(
             p::negotiate_protocol(&description),
-            Err(p::IncompatiblePlugin::MajorVersion)
+            Err(p::IncompatiblePlugin::Version)
         );
     }
 }
@@ -433,7 +438,7 @@ fn read_preserves_absent_and_explicit_lengths() -> Result {
 fn write_round_trips_binding_and_rejects_implicit_modes() -> Result {
     let wire = p::BoundWrite {
         target: Some(bound("work/out", None)),
-        mode: p::WriteMode::Replace.into(),
+        mode: p::WriteMode::CreateOrReplace.into(),
         publication: p::Publication::Atomic.into(),
     };
     let Op::Execute(call) = execute(p::BoundOp::Write(wire.clone())) else {
@@ -672,7 +677,9 @@ fn attribute_requests_carry_canonical_bound_targets_and_move_binary_values_witho
 
 #[test]
 fn attribute_replies_apply_limits_before_decoding_and_preserve_empty_values() -> Result {
-    use ah_vfs_storage::{AttributeExpectation as E, AttributeResult as R, XattrList, XattrName};
+    use ah_vfs_storage::{
+        AttributeResult as R, XattrList, XattrName, adapter::AttributeExpectation as E,
+    };
     use std::num::NonZeroUsize;
     let limit = NonZeroUsize::new(20).ok_or("limit")?;
     let names = XattrList::new(
@@ -730,11 +737,11 @@ fn attribute_replies_apply_limits_before_decoding_and_preserve_empty_values() ->
 fn listing_validates_limits_and_cursor_before_enumeration() -> Result {
     use ah_vfs_storage as d;
     let request = d::ListRequest::new(d::StoragePath::root(), d::PageSize::new(1)?);
-    let selection = d::DirectorySelection::from_lookup(
+    let selection = d::adapter::DirectorySelection::from_lookup(
         d::StoragePath::root(),
-        d::DirectoryIdentity::from_bytes([1; 16]),
+        d::adapter::DirectoryIdentity::from_bytes([1; 16]),
     );
-    let bound = request.bind_selection(selection)?;
+    let bound = request.into_bound(selection)?;
     let list = p::encode_list(&bound);
     for invalid in [
         p::List {
@@ -853,9 +860,9 @@ fn page_replies_require_the_selected_directory_and_explicit_completion() -> Resu
     use p::page::Completion;
 
     let request = d::ListRequest::new(d::StoragePath::parse("docs")?, d::PageSize::new(1)?);
-    let bound = request.bind_selection(d::DirectorySelection::from_lookup(
+    let bound = request.into_bound(d::adapter::DirectorySelection::from_lookup(
         d::StoragePath::parse("docs")?,
-        d::DirectoryIdentity::from_bytes([7; 16]),
+        d::adapter::DirectoryIdentity::from_bytes([7; 16]),
     ))?;
     let entry = d::Entry::new(
         d::StoragePath::parse("docs/a")?,

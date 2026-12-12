@@ -2,7 +2,7 @@
 //!
 //! Browse [`address`], [`entry`], [`request`], [`directory`], [`attributes`],
 //! [`capabilities`] and [`error`] by topic. [`adapter`] groups validation and
-//! binding types. The root exports remain available to existing consumers.
+//! binding types.
 //!
 //! # Construction and boundaries
 //! Requests use named constructors with explicit policies and borrowed accessors.
@@ -181,9 +181,9 @@
 //! ```
 //!
 //! # Capability declarations
-//! Writes carry nonempty modes; directory guarantees carry a directory model;
-//! writable attributes include reading. These combinations are valid by construction.
-//! Each capability update returns a valid declaration.
+//! Each write mode declares its own publication guarantee. Directory guarantees
+//! require a directory model. Writable attributes include read access.
+//! Each capability update preserves these constraints.
 //! [`MutationBinding`] declares whether final-slot checks are atomic with
 //! mutation. An observed mismatch before effects is `Conflict` with
 //! `Unchanged`. No-replace rename, create-new publication and single-directory
@@ -196,10 +196,13 @@
 //! ```
 //! use ah_vfs_storage::{
 //!     Capabilities, Operation, Publication, Rejection, StoragePath, WriteMode,
-//!     WriteModes, WriteRequest, WriteSupport,
+//!     WriteRequest, WriteSupport,
 //! };
 //! let capabilities = Capabilities::default()
-//!     .with_write(WriteSupport::staged(WriteModes::CreateNew, false));
+//!     .with_write(WriteSupport {
+//!         create_new: Some(Publication::Staged),
+//!         create_or_replace: None,
+//!     });
 //! assert!(capabilities.supports(Operation::Write));
 //!
 //! let path = StoragePath::parse("documents/report.txt")?;
@@ -228,7 +231,7 @@
 //! ```
 //!
 //! # Directory pagination
-//! Before enumerating, the executor supplies a [`DirectorySelection`]
+//! Before enumerating, the executor supplies an [`adapter::DirectorySelection`]
 //! established independently of the page payload. The decoder correlates the
 //! response with the request and checks the page's reported address and
 //! identity against the selection, even on empty pages. If the executor
@@ -246,7 +249,7 @@
 //! Resume only at the same address and incarnation in the same backend
 //! generation. A selection can expire within that generation. Start a new
 //! listing if resuming returns [`BackendFailure::Stale`].
-//! [`ListRequest::bind_selection`] reports value mismatches as
+//! [`ListRequest::into_bound`] reports value mismatches as
 //! [`ListBindingError`]. Classify caller-supplied mismatches as
 //! [`Failure::InvalidBinding`] and incorrect adapter selections as
 //! [`ContractViolation::InvalidPage`].
@@ -259,13 +262,13 @@
 //! either final or followed by more data.
 //!
 //! ```
-//! use ah_vfs_storage::{DirectoryIdentity, DirectoryPage, DirectorySelection,
-//!     Entry, EntryType, ListRequest, PageSize, StoragePath};
+//! use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection};
+//! use ah_vfs_storage::{DirectoryPage, Entry, EntryType, ListRequest, PageSize, StoragePath};
 //! let query = ListRequest::new(StoragePath::parse("actual")?, PageSize::DEFAULT);
 //! // The executor independently obtained the directory identity.
 //! let identity = DirectoryIdentity::from_bytes([1; 16]);
 //! let selected = DirectorySelection::from_lookup(StoragePath::parse("actual")?, identity);
-//! let bound = query.bind_selection(selected)?;
+//! let bound = query.into_bound(selected)?;
 //! let entry = Entry::new(StoragePath::parse("actual/a")?, EntryType::Directory, None)?;
 //! let page = DirectoryPage::new(&bound, vec![entry], true)?;
 //! let (reported, entries, next) = page.into_parts();
@@ -274,16 +277,16 @@
 //! )?;
 //! let cursor = decoded.continuation().ok_or("continuation")?;
 //! assert_eq!(cursor.after().as_str(), "a");
-//! let continuation = ListRequest::continuing(cursor, query.size());
+//! let continuation = ListRequest::continuing(cursor, bound.size());
 //! assert!(continuation.after().is_some());
-//! let resumed = continuation.bind_selection(bound.selection().clone())?;
+//! let resumed = continuation.into_bound(bound.selection().clone())?;
 //! assert_eq!(resumed.after().map(|name| name.as_str()), Some("a"));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! Omitting the producer's completion decision is a compile error.
 //! ```compile_fail
-//! use ah_vfs_storage::{BoundListRequest, DirectoryPage};
+//! use ah_vfs_storage::{adapter::BoundListRequest, DirectoryPage};
 //! fn finish(bound: &BoundListRequest) {
 //!     DirectoryPage::new(bound, vec![]);
 //! }
@@ -291,7 +294,7 @@
 //!
 //! Omitting the decoder's end marker is a compile error, even for an empty page.
 //! ```compile_fail
-//! use ah_vfs_storage::{BoundListRequest, DirectoryPage};
+//! use ah_vfs_storage::{adapter::BoundListRequest, DirectoryPage};
 //! fn finish(bound: &BoundListRequest) {
 //!     DirectoryPage::from_parts(bound, bound.selection().address(), bound.selection().identity(), vec![]);
 //! }
@@ -299,7 +302,7 @@
 //!
 //! A response needs a binding independently obtained for the request.
 //! ```compile_fail
-//! use ah_vfs_storage::{DirectoryIdentity, DirectoryPage, ListRequest, StoragePath};
+//! use ah_vfs_storage::{adapter::DirectoryIdentity, DirectoryPage, ListRequest, StoragePath};
 //! fn decode(request: &ListRequest, reported: &StoragePath, identity: DirectoryIdentity) {
 //!     DirectoryPage::from_parts(request, reported, identity, vec![], None);
 //! }
@@ -307,9 +310,9 @@
 //!
 //! # Response validation
 //! Validate each successful result against independently selected input.
-//! [`EntryExpectation`] checks the canonical address and guaranteed category,
-//! [`DirectoryPage::validate_against`] checks pagination, [`ReadProgress`]
-//! tracks the byte budget and [`AttributeExpectation`] checks typed results.
+//! [`adapter::EntryExpectation`] checks the canonical address and guaranteed category,
+//! [`DirectoryPage::validate_against`] checks pagination, [`adapter::ReadProgress`]
+//! tracks the byte budget and [`adapter::AttributeExpectation`] checks typed results.
 //! Adapters own wire tags, encoding limits and protocol negotiation. They
 //! must preserve absent values, exact names and the original failure outcome.
 //!
@@ -317,7 +320,7 @@
 //! Operation modes, their fixed support sets and mutation outcomes are closed.
 //! An added case changes what an executor must handle and breaks exhaustive matches.
 //!
-//! `Operation`, failure and validation categories, `EntryType`, `WriteSupport`,
+//! `Operation`, failure and validation categories, `EntryType`,
 //! `DirectorySupport`, `AttributeAction`, `AttributeResult` and
 //! `AttributeExpectation` are open. Callers matching those enums provide
 //! a fallback. Construct extensible payloads through named functions and
@@ -330,11 +333,6 @@
 //! ```compile_fail
 //! use ah_vfs_storage::EntryType;
 //! let file = EntryType::File { size: None };
-//! ```
-//!
-//! ```compile_fail
-//! use ah_vfs_storage::{WriteModes, WriteSupport};
-//! let writes = WriteSupport::Staged { modes: WriteModes::Both, atomic_publish: false };
 //! ```
 //!
 //! ```compile_fail
@@ -469,30 +467,32 @@ pub mod request;
 /// establish the lifetime of a backend generation.
 pub mod adapter {
     pub use super::{
-        AttributeExpectation, BoundListRequest, DirectoryIdentity, DirectorySelection,
-        EntryExpectation, ReadProgress, RenameDestination,
+        attributes::AttributeExpectation,
+        directory::{BoundListRequest, DirectoryIdentity, DirectorySelection},
+        entry::EntryExpectation,
+        request::{ReadProgress, RenameDestination},
     };
 }
 
 pub use address::{EntryName, MAX_PATH_BYTES, NameError, PathError, StoragePath};
 pub use attributes::{
-    AttributeAction, AttributeExpectation, AttributeRequest, AttributeResult, Permissions,
-    PermissionsError, XattrList, XattrListError, XattrName, XattrNameError, XattrWriteMode,
+    AttributeAction, AttributeRequest, AttributeResult, Permissions, PermissionsError, XattrList,
+    XattrListError, XattrName, XattrNameError, XattrWriteMode,
 };
 pub use capabilities::{
     AttributeSupport, Capabilities, DirectorySupport, MutationBinding, ReadSupport, RenameSupport,
-    WriteModes, WriteSupport,
+    WriteSupport,
 };
 pub use directory::{
-    BoundListRequest, DirectoryCursor, DirectoryIdentity, DirectoryPage, DirectoryPageError,
-    DirectorySelection, ListBindingError, ListRequest, PageSize, PageSizeError,
+    DirectoryCursor, DirectoryPage, DirectoryPageError, ListBindingError, ListRequest, PageSize,
+    PageSizeError,
 };
-pub use entry::{Entry, EntryError, EntryExpectation, EntryType};
+pub use entry::{Entry, EntryError, EntryType};
 pub use error::StorageError;
 pub use failure::{BackendFailure, ContractViolation, Failure, MutationOutcome, Rejection};
 pub use link_target::LinkTarget;
 pub use request::{
-    CreateDirectoryRequest, Operation, Publication, RangeError, ReadLinkRequest, ReadProgress,
-    ReadRange, ReadRequest, RemoveKind, RemoveRequest, RenameDestination, RenameMode,
-    RenameRequest, RequestPathError, StatRequest, WriteMode, WriteRequest,
+    CreateDirectoryRequest, Operation, Publication, RangeError, ReadLinkRequest, ReadRange,
+    ReadRequest, RemoveKind, RemoveRequest, RenameMode, RenameRequest, RequestPathError,
+    StatRequest, WriteMode, WriteRequest,
 };

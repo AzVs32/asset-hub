@@ -7,7 +7,7 @@ const INVALID: d::ContractViolation = d::ContractViolation::InvalidPage;
 // A bounded path plus fixed-width metadata and protobuf field framing.
 const MAX_ENTRY_BYTES: usize = d::MAX_PATH_BYTES + 64;
 
-pub fn encode_selection(selection: &d::DirectorySelection) -> DirectorySelection {
+pub fn encode_selection(selection: &d::adapter::DirectorySelection) -> DirectorySelection {
     DirectorySelection {
         address: selection.address().as_str().into(),
         identity: selection.identity().as_bytes().to_vec(),
@@ -16,12 +16,12 @@ pub fn encode_selection(selection: &d::DirectorySelection) -> DirectorySelection
 
 pub fn decode_selection(
     value: DirectorySelection,
-) -> Result<d::DirectorySelection, d::ContractViolation> {
+) -> Result<d::adapter::DirectorySelection, d::ContractViolation> {
     let address = d::StoragePath::try_from(value.address).map_err(|_| INVALID)?;
     let identity = value.identity.as_slice().try_into().map_err(|_| INVALID)?;
-    Ok(d::DirectorySelection::from_lookup(
+    Ok(d::adapter::DirectorySelection::from_lookup(
         address,
-        d::DirectoryIdentity::from_bytes(identity),
+        d::adapter::DirectoryIdentity::from_bytes(identity),
     ))
 }
 
@@ -30,7 +30,7 @@ fn decode_size(value: u32) -> Result<d::PageSize, d::ContractViolation> {
 }
 
 fn decode_cursor(
-    selection: d::DirectorySelection,
+    selection: d::adapter::DirectorySelection,
     after: &str,
 ) -> Result<d::DirectoryCursor, d::ContractViolation> {
     let after = d::EntryName::parse(after).map_err(|_| INVALID)?;
@@ -51,7 +51,7 @@ pub fn decode_checkpoint(
     decode_cursor(selection, &checkpoint.after)
 }
 
-pub fn encode_list(bound: &d::BoundListRequest) -> List {
+pub fn encode_list(bound: &d::adapter::BoundListRequest) -> List {
     List {
         selection: Some(encode_selection(bound.selection())),
         after: bound.after().map(|name| name.as_str().into()),
@@ -63,7 +63,7 @@ pub fn encode_list(bound: &d::BoundListRequest) -> List {
 /// live storage before enumerating.
 pub fn decode_list(
     value: List,
-) -> Result<(d::ListRequest, d::DirectorySelection), d::ContractViolation> {
+) -> Result<(d::ListRequest, d::adapter::DirectorySelection), d::ContractViolation> {
     let size = decode_size(value.size)?;
     let selection = decode_selection(value.selection.ok_or(INVALID)?)?;
     let request = match value.after {
@@ -99,7 +99,7 @@ pub fn encode_page(value: d::DirectoryPage) -> Result<Reply, d::ContractViolatio
 }
 
 pub fn decode_page(
-    bound: &d::BoundListRequest,
+    bound: &d::adapter::BoundListRequest,
     value: Page,
     mut data: &[u8],
 ) -> Result<d::DirectoryPage, d::ContractViolation> {

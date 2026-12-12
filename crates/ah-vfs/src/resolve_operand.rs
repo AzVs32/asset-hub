@@ -5,8 +5,9 @@ use super::{
     policy::{ExistingTarget, MissingPolicy, PathLookup, SymlinkAction},
 };
 use ah_vfs_storage::{
-    BoundListRequest, DirectoryCursor, DirectorySelection, ListBindingError, PageSize, Publication,
-    ReadRange, RemoveKind, RenameMode, StoragePath, WriteMode,
+    DirectoryCursor, ListBindingError, PageSize, Publication, ReadRange, RemoveKind, RenameMode,
+    StoragePath, WriteMode,
+    adapter::{BoundListRequest, DirectorySelection},
 };
 use getset::{CopyGetters, Getters};
 use thiserror::Error;

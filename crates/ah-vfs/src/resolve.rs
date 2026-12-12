@@ -46,13 +46,14 @@ use crate::application::port::{
     StorageFileWriter, StorageFuture, checked_reader, checked_writer,
 };
 use ah_vfs_storage::{
-    AttributeAction, AttributeRequest, AttributeResult, CreateDirectoryRequest, DirectorySelection,
-    ListRequest, ReadLinkRequest, ReadRequest, RemoveRequest, RenameRequest, RequestPathError,
-    StatRequest, WriteRequest,
+    AttributeAction, AttributeRequest, AttributeResult, CreateDirectoryRequest, ListRequest,
+    ReadLinkRequest, ReadRequest, RemoveRequest, RenameRequest, RequestPathError, StatRequest,
+    WriteRequest, adapter::DirectorySelection,
 };
 use ah_vfs_storage::{
-    ContractViolation, Entry, EntryExpectation, EntryName, EntryType, Failure, LinkTarget,
-    MAX_PATH_BYTES, MutationOutcome, NameError, Operation, Rejection, StorageError, StoragePath,
+    ContractViolation, Entry, EntryName, EntryType, Failure, LinkTarget, MAX_PATH_BYTES,
+    MutationOutcome, NameError, Operation, Rejection, StorageError, StoragePath,
+    adapter::EntryExpectation,
 };
 use operand::{
     CreateDirectoryOperand, ListOperand, ReadOperand, RemoveOperand, RenameOperand, StatOperand,
@@ -156,6 +157,10 @@ pub async fn attribute(
     action: AttributeAction,
 ) -> Result<AttributeResult, StorageError> {
     let op = action.operation();
+    storage
+        .capabilities()
+        .require(op)
+        .map_err(|reason| lookup_error(op, Failure::Rejected(reason)))?;
     let expected = action.expectation();
     let (backend, entry) = resolve_existing(storage, op, operand, context).await?;
     let request = AttributeRequest::new(entry.observed.entry().path().clone(), action);
@@ -274,11 +279,10 @@ pub(crate) async fn read(
     context: LookupContext,
 ) -> Result<Box<dyn StorageFileReader>, StorageError> {
     let op = Operation::Read;
-    if let Some(capabilities) = storage.storage_capabilities() {
-        capabilities
-            .require_read_range(operand.range())
-            .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
-    }
+    storage
+        .capabilities()
+        .require_read_range(operand.range())
+        .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
     let (backend, resolved) = resolve_one(storage, op, operand.lookup(), context).await?;
     let entry = resolved.require_entry(op)?;
     let request = ReadRequest::new(entry.observed.entry().path().clone(), operand.range());
@@ -297,11 +301,10 @@ pub(crate) async fn write(
     context: LookupContext,
 ) -> Result<Box<dyn StorageFileWriter>, StorageError> {
     let op = Operation::Write;
-    if let Some(capabilities) = storage.storage_capabilities() {
-        capabilities
-            .require_write_mode(operand.mode(), operand.publication())
-            .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
-    }
+    storage
+        .capabilities()
+        .require_write_mode(operand.mode(), operand.publication())
+        .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
     let (backend, resolved) = resolve_one(storage, op, operand.lookup(), context).await?;
     let lookup = operand.lookup();
     let (address, slot) = match &resolved {
@@ -374,11 +377,10 @@ pub(crate) async fn rename(
     context: LookupContext,
 ) -> Result<Entry, StorageError> {
     let op = Operation::Rename;
-    if let Some(capabilities) = storage.storage_capabilities() {
-        capabilities
-            .require_rename_mode(operand.mode())
-            .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
-    }
+    storage
+        .capabilities()
+        .require_rename_mode(operand.mode())
+        .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
     let (source, destination) = operand.lookups();
     let mut backend = begin(storage, op).await?;
     let relative = [source, destination]
@@ -431,8 +433,11 @@ pub(crate) async fn rename(
         name: &name,
         entry: observed.as_ref().map(|entry| &entry.observed),
     };
-    let expected =
-        EntryExpectation::for_rename(address, entry.entry_type(), storage.mutation_binding());
+    let expected = EntryExpectation::for_rename(
+        address,
+        entry.entry_type(),
+        storage.capabilities().mutation_binding(),
+    );
     let result = backend
         .execute_rename(selected.require_slot(op)?, destination_slot, request)
         .await?;

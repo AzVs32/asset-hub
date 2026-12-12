@@ -276,7 +276,7 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     use std::num::NonZeroUsize;
     std::fs::write(root.path().join("docs/attributes"), b"test")?;
     std::os::unix::fs::symlink("/docs", root.path().join("alias"))?;
-    assert!(storage.attributes().is_some());
+    assert!(storage.capabilities().permissions().can_read());
     let execute = |action| -> Result<_> {
         Ok(ah_vfs::resolve::attribute(
             storage.as_ref(),

@@ -6,7 +6,7 @@ use ah_vfs_storage::{BackendFailure, Failure, Rejection};
 use ah_vfs_storage::{RemoveKind, RenameMode};
 mod common;
 
-use ah_vfs::application::port::{Driver, Storage, validate_storage_extensions};
+use ah_vfs::application::port::{Driver, Storage, validate_storage_capabilities};
 use ah_vfs_storage::EntryType;
 use ah_vfs_storage::{AttributeSupport, WriteMode};
 use common::*;
@@ -21,10 +21,9 @@ fn storage(bytes: u64) -> TestResult<MemoryStorage> {
 async fn declarations_cover_all_ports_and_optional_attributes_are_absent() -> TestResult {
     let storage = storage(32)?;
     let capabilities = MemoryDriver::new()?.info().capabilities();
-    validate_storage_extensions(capabilities, &storage)?;
+    validate_storage_capabilities(capabilities, &storage)?;
     assert_eq!(capabilities.permissions(), AttributeSupport::None);
     assert_eq!(capabilities.xattrs(), AttributeSupport::None);
-    assert!(storage.attributes().is_none());
     assert_eq!(storage.chunk_size().get(), 64 * 1024);
     let root = storage
         .stat_entry(

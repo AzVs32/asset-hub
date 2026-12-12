@@ -73,7 +73,7 @@ impl Backend {
             capabilities: [
                 p::Capability::Stat,
                 p::Capability::RangeRead,
-                p::Capability::WriteNew,
+                p::Capability::CreateNewStaged,
                 p::Capability::Remove,
             ]
             .into_iter()
@@ -123,6 +123,7 @@ impl Driver for Backend {
     fn open(&self, _: OpenContext) -> DriverFuture<'_, Arc<dyn Storage>> {
         Box::pin(async move {
             Ok(Arc::new(BackendStorage {
+                capabilities: self.info.capabilities(),
                 marker: self.marker,
                 faults: self.faults.clone(),
             }) as Arc<dyn Storage>)
@@ -130,6 +131,7 @@ impl Driver for Backend {
     }
 }
 struct BackendStorage {
+    capabilities: ah_vfs_storage::Capabilities,
     marker: usize,
     faults: Arc<Faults>,
 }
@@ -139,6 +141,10 @@ impl Drop for BackendStorage {
     }
 }
 impl Storage for BackendStorage {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        self.capabilities
+    }
+
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::MIN
     }

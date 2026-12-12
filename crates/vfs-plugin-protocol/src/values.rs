@@ -3,7 +3,7 @@ use crate as p;
 use ah_vfs_storage::{
     AttributeSupport, Capabilities, ContractViolation, DirectorySupport, Entry, EntryError,
     EntryType, MutationBinding, PathError, Publication, ReadSupport, RenameMode, RenameSupport,
-    StoragePath, WriteMode, WriteSupport,
+    StoragePath, WriteSupport,
 };
 use std::{
     collections::BTreeSet,
@@ -13,7 +13,6 @@ use std::{
 pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
     let mut names = Vec::new();
     let write = c.write();
-    let mixed = matches!(write, WriteSupport::Mixed { .. });
     for (enabled, name) in [
         (c.stat(), p::Capability::Stat),
         (c.list(), p::Capability::List),
@@ -26,30 +25,20 @@ pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
         ),
         (c.directories().persistent_empty(), p::Capability::EmptyDirs),
         (
-            write.supports(WriteMode::CreateNew, Publication::Staged),
-            p::Capability::WriteNew,
+            write.create_new == Some(Publication::Staged),
+            p::Capability::CreateNewStaged,
         ),
         (
-            write.supports(WriteMode::CreateOrReplace, Publication::Staged),
-            p::Capability::WriteReplace,
+            write.create_new == Some(Publication::Atomic),
+            p::Capability::CreateNewAtomic,
         ),
         (
-            matches!(
-                write,
-                WriteSupport::Staged {
-                    atomic_publish: true,
-                    ..
-                }
-            ),
-            p::Capability::AtomicPublish,
+            write.create_or_replace == Some(Publication::Staged),
+            p::Capability::CreateOrReplaceStaged,
         ),
         (
-            mixed && write.supports(WriteMode::CreateNew, Publication::Atomic),
-            p::Capability::AtomicWriteNew,
-        ),
-        (
-            mixed && write.supports(WriteMode::CreateOrReplace, Publication::Atomic),
-            p::Capability::AtomicWriteReplace,
+            write.create_or_replace == Some(Publication::Atomic),
+            p::Capability::CreateOrReplaceAtomic,
         ),
         (
             c.rename().supports(RenameMode::NoReplace),
@@ -89,36 +78,31 @@ pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
 
 pub fn decode_capabilities(names: &[i32]) -> Result<Capabilities, ContractViolation> {
     use p::Capability as C;
-    let set: BTreeSet<_> = names.iter().copied().collect();
-    let has = |cap: C| set.contains(&i32::from(cap));
-    if set.len() != names.len()
-        || (has(C::Prefix) && has(C::Hierarchical))
+    let mut set = BTreeSet::new();
+    for &tag in names {
+        let capability = C::try_from(tag).map_err(|_| ContractViolation::InvalidDeclaration)?;
+        if capability == C::Unspecified || !set.insert(capability) {
+            return Err(ContractViolation::InvalidDeclaration);
+        }
+    }
+    let has = |cap| set.contains(&cap);
+    if (has(C::Prefix) && has(C::Hierarchical))
         || (has(C::RangeRead) && has(C::Read))
         || (has(C::PermissionsWrite) && !has(C::PermissionsRead))
         || (has(C::XattrsWrite) && !has(C::XattrsRead))
     {
         return Err(ContractViolation::InvalidDeclaration);
     }
-    let atomic = has(C::AtomicPublish);
-    let new_atomic = has(C::AtomicWriteNew);
-    let replace_atomic = has(C::AtomicWriteReplace);
-    if (atomic && (new_atomic || replace_atomic || !(has(C::WriteNew) || has(C::WriteReplace))))
-        || (new_atomic && !has(C::WriteNew))
-        || (replace_atomic && !has(C::WriteReplace))
-    {
-        return Err(ContractViolation::InvalidDeclaration);
-    }
-    let publication = |mode, specific| {
-        has(mode).then_some(if atomic || specific {
-            Publication::Atomic
-        } else {
-            Publication::Staged
-        })
+    let publication = |staged, atomic| match (has(staged), has(atomic)) {
+        (false, false) => Ok(None),
+        (true, false) => Ok(Some(Publication::Staged)),
+        (false, true) => Ok(Some(Publication::Atomic)),
+        (true, true) => Err(ContractViolation::InvalidDeclaration),
     };
-    let write = WriteSupport::per_mode(
-        publication(C::WriteNew, new_atomic),
-        publication(C::WriteReplace, replace_atomic),
-    );
+    let write = WriteSupport {
+        create_new: publication(C::CreateNewStaged, C::CreateNewAtomic)?,
+        create_or_replace: publication(C::CreateOrReplaceStaged, C::CreateOrReplaceAtomic)?,
+    };
     let create = has(C::CreateDir);
     let persistent = has(C::EmptyDirs);
     let directories = if has(C::Hierarchical) {

@@ -1,5 +1,5 @@
 //! Typed guest ports and a single protobuf boundary for all WASM plugins.
-use ah_vfs_storage::{EntryExpectation, ReadProgress};
+use ah_vfs_storage::adapter::{EntryExpectation, ReadProgress};
 use std::{collections::BTreeMap, marker::PhantomData};
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 
@@ -53,24 +53,10 @@ pub mod api {
 
         fn open(id: String, config: p::Object) -> Result<Storage>;
     }
-    pub trait GuestAttributes {
-        /// Permission and xattr support, respectively, matching the declaration.
-        fn support(
-            &self,
-        ) -> (
-            ah_vfs_storage::AttributeSupport,
-            ah_vfs_storage::AttributeSupport,
-        );
-    }
     pub trait GuestStorage {
+        /// The complete, stable declaration returned by this guest's description.
+        fn capabilities(&self) -> ah_vfs_storage::Capabilities;
         fn chunk_size(&self) -> std::num::NonZeroUsize;
-        fn attributes(&self) -> Option<&dyn GuestAttributes> {
-            None
-        }
-        /// The guarantee this implementation provides, matching its driver declaration.
-        fn mutation_binding(&self) -> ah_vfs_storage::MutationBinding {
-            ah_vfs_storage::MutationBinding::ParentPinned
-        }
         fn begin_lookup(&self, operation: ah_vfs_storage::Operation) -> Result<Lookup> {
             Err(
                 ErrorContext::storage(operation).failure(ah_vfs_storage::Failure::Rejected(
@@ -81,12 +67,12 @@ pub mod api {
         fn resume_directory(
             &self,
             _cursor: &ah_vfs_storage::DirectoryCursor,
-        ) -> Result<ah_vfs_storage::DirectorySelection> {
+        ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
             unsupported(ah_vfs_storage::Operation::List)
         }
         fn list_page(
             &self,
-            _bound: &ah_vfs_storage::BoundListRequest,
+            _bound: &ah_vfs_storage::adapter::BoundListRequest,
         ) -> Result<ah_vfs_storage::DirectoryPage> {
             Err(
                 ErrorContext::storage(ah_vfs_storage::Operation::List).failure(
@@ -164,7 +150,7 @@ pub mod api {
             &self,
             _entry: u64,
             _request: ah_vfs_storage::ListRequest,
-        ) -> Result<ah_vfs_storage::DirectorySelection> {
+        ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
             unsupported(ah_vfs_storage::Operation::List)
         }
         /// Apply the canonical request through the same local observations.
@@ -655,10 +641,7 @@ impl<D: api::Guest> Dispatcher<D> {
                 }
                 let storage = D::open(id, config)?;
                 use ah_vfs_storage::{ContractViolation, Failure};
-                let declared_attributes = capabilities.attributes();
-                if declared_attributes != storage.0.attributes().map(api::GuestAttributes::support)
-                    || capabilities.mutation_binding() != storage.0.mutation_binding()
-                {
+                if storage.0.capabilities() != capabilities {
                     return Err(
                         context.failure(Failure::Contract(ContractViolation::InvalidDeclaration))
                     );

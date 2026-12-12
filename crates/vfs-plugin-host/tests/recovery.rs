@@ -77,7 +77,7 @@ impl Peer {
                     p::Capability::Stat as i32,
                     p::Capability::ReadLink as i32,
                     p::Capability::RangeRead as i32,
-                    p::Capability::WriteNew as i32,
+                    p::Capability::CreateNewStaged as i32,
                 ]
             },
 

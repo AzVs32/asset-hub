@@ -1,3 +1,4 @@
+use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection};
 use ah_vfs_storage::*;
 use std::{
     collections::{BTreeSet, HashSet},
@@ -315,13 +316,13 @@ fn selected(address: &str, identity: u8) -> Result<DirectorySelection> {
 #[test]
 fn directory_pages_check_scope_order_cursor_limit_and_forward_progress() -> Result {
     let request = ListRequest::new(StoragePath::parse("dir")?, PageSize::new(2)?);
-    let bound = request.bind_selection(selected("dir", 1)?)?;
+    let bound = request.clone().into_bound(selected("dir", 1)?)?;
     let page = DirectoryPage::new(&bound, vec![entry("dir/a")?, entry("dir/b")?], true)?;
     let cursor = page.continuation().ok_or("continuation")?;
     assert_eq!(cursor.after().as_str(), "b");
     assert_eq!(cursor.selection(), bound.selection());
     let next = ListRequest::continuing(cursor, request.size());
-    let resumed = next.bind_selection(bound.selection().clone())?;
+    let resumed = next.into_bound(bound.selection().clone())?;
     let last = DirectoryPage::new(&resumed, vec![entry("dir/c")?], false)?;
     assert!(last.continuation().is_none());
     page.validate_against(&bound)?;
@@ -331,12 +332,12 @@ fn directory_pages_check_scope_order_cursor_limit_and_forward_progress() -> Resu
         Err(DirectoryPageError::BeforeCursor)
     );
     let smaller = ListRequest::new(request.directory().clone(), PageSize::new(1)?)
-        .bind_selection(bound.selection().clone())?;
+        .into_bound(bound.selection().clone())?;
     assert_eq!(
         page.validate_against(&smaller),
         Err(DirectoryPageError::TooManyEntries)
     );
-    let other = request.bind_selection(selected("dir", 2)?)?;
+    let other = request.into_bound(selected("dir", 2)?)?;
     let empty = DirectoryPage::new(&bound, vec![], false)?;
     empty.validate_against(&resumed)?;
     assert_eq!(
@@ -386,7 +387,7 @@ fn directory_pages_check_scope_order_cursor_limit_and_forward_progress() -> Resu
     );
 
     let root = ListRequest::new(StoragePath::root(), PageSize::DEFAULT);
-    let bound_root = root.bind_selection(selected("", 2)?)?;
+    let bound_root = root.into_bound(selected("", 2)?)?;
     assert!(DirectoryPage::new(&bound_root, vec![entry("a")?], false).is_ok());
     let root_entry = Entry::new(StoragePath::root(), EntryType::Directory, None)?;
     assert_eq!(
@@ -399,7 +400,7 @@ fn directory_pages_check_scope_order_cursor_limit_and_forward_progress() -> Resu
 #[test]
 fn decoder_checks_directory_claims_against_lookup_even_for_empty_pages() -> Result {
     let request = ListRequest::new(StoragePath::parse("dir")?, PageSize::DEFAULT);
-    let bound = request.bind_selection(selected("dir", 1)?)?;
+    let bound = request.into_bound(selected("dir", 1)?)?;
     let actual = bound.selection();
     let correct = DirectoryPage::from_parts(
         &bound,
@@ -448,11 +449,11 @@ fn continuation_requires_the_same_directory_address_and_identity() -> Result {
         let request = ListRequest::new(StoragePath::parse(first_address)?, PageSize::DEFAULT);
         assert!(request.after().is_none());
         assert!(matches!(
-            request.bind_selection(selected(changed_address, 2)?),
+            request.clone().into_bound(selected(changed_address, 2)?),
             Err(ListBindingError::AddressMismatch)
         ));
         let original = selected(first_address, 1)?;
-        let bound = request.bind_selection(original.clone())?;
+        let bound = request.into_bound(original.clone())?;
         let first = DirectoryPage::new(&bound, vec![entry(&format!("{first_address}/a"))?], true)?;
         let request = ListRequest::continuing(
             first.continuation().ok_or("continuation")?,
@@ -462,15 +463,15 @@ fn continuation_requires_the_same_directory_address_and_identity() -> Result {
 
         for wrong in [selected(changed_address, 2)?, selected("moved", 1)?] {
             assert!(matches!(
-                request.bind_selection(wrong),
+                request.clone().into_bound(wrong),
                 Err(ListBindingError::AddressMismatch)
             ));
         }
         assert!(matches!(
-            request.bind_selection(selected(first_address, 3)?),
+            request.clone().into_bound(selected(first_address, 3)?),
             Err(ListBindingError::CursorSelectionMismatch)
         ));
-        let resumed = request.bind_selection(original.clone())?;
+        let resumed = request.into_bound(original.clone())?;
         let second =
             DirectoryPage::new(&resumed, vec![entry(&format!("{first_address}/c"))?], false)?;
         assert_eq!(second.selection(), &original);
@@ -482,7 +483,7 @@ fn continuation_requires_the_same_directory_address_and_identity() -> Result {
 #[test]
 fn response_decoding_checks_the_supplied_continuation_instead_of_replacing_it() -> Result {
     let request = ListRequest::new(StoragePath::parse("dir")?, PageSize::DEFAULT);
-    let bound = request.bind_selection(selected("dir", 1)?)?;
+    let bound = request.into_bound(selected("dir", 1)?)?;
     let actual = bound.selection();
     let decode = |entries, next| {
         DirectoryPage::from_parts(&bound, actual.address(), actual.identity(), entries, next)
@@ -511,7 +512,7 @@ fn response_decoding_checks_the_supplied_continuation_instead_of_replacing_it() 
 #[test]
 fn a_full_page_requires_an_explicit_choice_between_final_and_continuing() -> Result {
     let request = ListRequest::new(StoragePath::root(), PageSize::new(1)?);
-    let bound = request.bind_selection(selected("", 1)?)?;
+    let bound = request.into_bound(selected("", 1)?)?;
     for has_more in [false, true] {
         let page = DirectoryPage::new(&bound, vec![entry("a")?], has_more)?;
         assert_eq!(page.continuation().is_some(), has_more);
@@ -584,8 +585,7 @@ fn consuming_a_listing_preserves_cursor_validation_and_owned_fields() -> Result 
         request.check_target(EntryType::file(None)),
         Err(Rejection::NotDirectory)
     );
-    let bound = request.bind_selection(selected.clone())?;
-    assert_eq!(request.into_bound(selected.clone())?, bound);
+    let bound = request.into_bound(selected.clone())?;
     let (query, selection) = bound.into_parts();
     assert_eq!(selection, selected);
     assert_eq!(query.into_parts(), (path, Some(cursor), PageSize::DEFAULT));

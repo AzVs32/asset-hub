@@ -110,6 +110,8 @@ const LIFECYCLE_FAILURES: &[(LifecycleFailure, p::FailureCode)] = {
     ]
 };
 
+/// Reject unmapped errors so the host never mistakes an encoding failure
+/// for a reported backend failure.
 pub fn failure(error: DriverError) -> p::Failure {
     match error {
         DriverError::Storage(error) => match p::encode_storage_error(&error) {
@@ -124,7 +126,7 @@ pub fn failure(error: DriverError) -> p::Failure {
                 .iter()
                 .find(|(failure, _)| *failure == error.failure())
                 .map(|(_, code)| *code)
-                .unwrap_or(p::FailureCode::LifecycleBackend);
+                .unwrap_or(p::FailureCode::ProtocolViolation);
             p::Failure::new(code)
         }
         DriverError::InstanceNotFound(_) => p::Failure::new(p::FailureCode::InstanceNotFound),
@@ -138,14 +140,12 @@ pub fn failure(error: DriverError) -> p::Failure {
                     InstanceConfigErrorKind::UnknownField => p::ConfigErrorKind::UnknownField,
                     InstanceConfigErrorKind::InvalidType => p::ConfigErrorKind::InvalidType,
                     InstanceConfigErrorKind::InvalidValue => p::ConfigErrorKind::InvalidValue,
-                    // Older protocol adapters cannot represent a newer domain category.
-                    _ => return p::Failure::new(p::FailureCode::LifecycleBackend),
+                    _ => return p::Failure::new(p::FailureCode::ProtocolViolation),
                 }
                 .into(),
             ),
         },
-        // Future driver failures retain a conservative, diagnostic-free wire category.
-        _ => p::Failure::new(p::FailureCode::LifecycleBackend),
+        _ => p::Failure::new(p::FailureCode::ProtocolViolation),
     }
 }
 pub fn driver_error(error: p::Failure, instance: Option<&str>) -> DriverError {

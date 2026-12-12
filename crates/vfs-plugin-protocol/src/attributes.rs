@@ -155,7 +155,7 @@ fn decode_limit(limit: u32, cap: usize) -> Result<NonZeroUsize, AttributeValueEr
 }
 
 pub fn encode_attribute_result(
-    expected: d::AttributeExpectation,
+    expected: d::adapter::AttributeExpectation,
     result: d::AttributeResult,
 ) -> Result<Reply, d::ContractViolation> {
     use d::AttributeResult as A;
@@ -189,10 +189,10 @@ pub fn encode_attribute_result(
 }
 
 pub fn decode_attribute_result(
-    expected: d::AttributeExpectation,
+    expected: d::adapter::AttributeExpectation,
     reply: Reply,
 ) -> Result<d::AttributeResult, AttributeValueError> {
-    use d::{AttributeExpectation as E, AttributeResult as A};
+    use d::{AttributeResult as A, adapter::AttributeExpectation as E};
     let invalid = AttributeValueError::Data;
     match (expected, reply.result) {
         (E::Permissions, Some(Value::Permissions(value))) if reply.data.is_empty() => {

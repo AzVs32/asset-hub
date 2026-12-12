@@ -12,6 +12,27 @@ std::thread_local! {
     static DECLARE_MUTATION_BINDING: Cell<MutationBinding> = const { Cell::new(MutationBinding::ParentPinned) };
     static ATTRIBUTE_CALLS: Cell<usize> = const { Cell::new(0) };
 }
+fn fixture_capabilities(
+    attributes: bool,
+    binding: MutationBinding,
+) -> ah_vfs_storage::Capabilities {
+    ah_vfs_storage::Capabilities::default()
+        .with_stat(true)
+        .with_list(true)
+        .with_read_link(true)
+        .with_read(ah_vfs_storage::ReadSupport::Range)
+        .with_write(ah_vfs_storage::WriteSupport {
+            create_new: Some(ah_vfs_storage::Publication::Staged),
+            create_or_replace: None,
+        })
+        .with_permissions(if attributes {
+            AttributeSupport::Read
+        } else {
+            AttributeSupport::None
+        })
+        .with_mutation_binding(binding)
+}
+
 struct Driver;
 impl Guest for Driver {
     fn describe() -> Description {
@@ -22,22 +43,10 @@ impl Guest for Driver {
             name: "Fixture".into(),
             version: "1.0.0".into(),
             child_mounts: true,
-            capabilities: ah_vfs_storage::Capabilities::default()
-                .with_stat(true)
-                .with_list(true)
-                .with_read_link(true)
-                .with_read(ah_vfs_storage::ReadSupport::Range)
-                .with_write(ah_vfs_storage::WriteSupport::staged(
-                    ah_vfs_storage::WriteModes::CreateNew,
-                    false,
-                ))
-                .with_permissions(if DECLARE_ATTRIBUTES.with(Cell::get) {
-                    AttributeSupport::Read
-                } else {
-                    AttributeSupport::None
-                })
-                .with_mutation_binding(DECLARE_MUTATION_BINDING.with(Cell::get)),
-
+            capabilities: fixture_capabilities(
+                DECLARE_ATTRIBUTES.with(Cell::get),
+                DECLARE_MUTATION_BINDING.with(Cell::get),
+            ),
             settings_schema: None,
             instance_schema: None,
             config_version: 1,
@@ -90,22 +99,21 @@ impl GuestStorage for Store {
     fn chunk_size(&self) -> std::num::NonZeroUsize {
         std::num::NonZeroUsize::new(65536).unwrap_or(std::num::NonZeroUsize::MIN)
     }
-    fn attributes(&self) -> Option<&dyn GuestAttributes> {
-        self.attributes.then_some(self)
-    }
-    fn mutation_binding(&self) -> MutationBinding {
-        if self.final_slot_atomic {
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        let binding = if self.final_slot_atomic {
             MutationBinding::FinalSlotAtomic
         } else {
             MutationBinding::ParentPinned
-        }
+        };
+        fixture_capabilities(self.attributes, binding)
     }
+
     fn begin_lookup(&self, operation: Operation) -> Result<Lookup> {
         Ok(Lookup::new(ObservedFixture(operation, self.fail)))
     }
     fn list_page(
         &self,
-        bound: &ah_vfs_storage::BoundListRequest,
+        bound: &ah_vfs_storage::adapter::BoundListRequest,
     ) -> Result<ah_vfs_storage::DirectoryPage> {
         use ah_vfs_storage::{ContractViolation, DirectoryPage, ListRequest};
 
@@ -114,17 +122,11 @@ impl GuestStorage for Store {
                 .failure(Failure::Contract(ContractViolation::InvalidPage))
         };
         let first = ListRequest::new(bound.selection().address().clone(), bound.size())
-            .bind_selection(bound.selection().clone())
+            .into_bound(bound.selection().clone())
             .map_err(|_| invalid())?;
         DirectoryPage::new(&first, vec![entry(1)?], true).map_err(|_| invalid())
     }
 }
-impl GuestAttributes for Store {
-    fn support(&self) -> (AttributeSupport, AttributeSupport) {
-        (AttributeSupport::Read, AttributeSupport::None)
-    }
-}
-
 struct Input(Cell<bool>);
 impl GuestReader for Input {
     fn next(&self) -> Result<Option<Vec<u8>>> {
@@ -209,8 +211,8 @@ fn open(dispatcher: &mut Dispatcher<Driver>, fail: bool) -> TestResult<u64> {
 #[test]
 fn dispatch_rejects_a_first_page_returned_for_a_continuation() -> TestResult {
     use ah_vfs_storage::{
-        ContractViolation, DirectoryIdentity, DirectorySelection, ListRequest, MutationOutcome,
-        PageSize,
+        ContractViolation, ListRequest, MutationOutcome, PageSize,
+        adapter::{DirectoryIdentity, DirectorySelection},
     };
 
     let mut dispatcher = setup()?;
@@ -219,7 +221,7 @@ fn dispatch_rejects_a_first_page_returned_for_a_continuation() -> TestResult {
     let selection =
         DirectorySelection::from_lookup(root.clone(), DirectoryIdentity::from_bytes([1; 16]));
     let size = PageSize::new(1)?;
-    let first = ListRequest::new(root, size).bind_selection(selection.clone())?;
+    let first = ListRequest::new(root, size).into_bound(selection.clone())?;
     let list = |bound| {
         Op::Storage(p::StorageCall {
             handle,
@@ -232,7 +234,7 @@ fn dispatch_rejects_a_first_page_returned_for_a_continuation() -> TestResult {
     };
     let page = p::decode_page(&first, wire, &reply.data)?;
     let cursor = page.continuation().ok_or("expected continuation")?;
-    let next = ListRequest::continuing(cursor, size).bind_selection(selection)?;
+    let next = ListRequest::continuing(cursor, size).into_bound(selection)?;
 
     let bytes = p::encode_request("generation", &list(&next), vec![])?;
     let failure = p::decode_reply(&dispatcher.call(&bytes))?
@@ -768,7 +770,7 @@ fn guest_open_checks_the_implemented_mutation_binding() -> TestResult {
 }
 
 #[test]
-fn guest_dispatch_checks_attribute_interfaces_and_admits_read_only_requests() -> TestResult {
+fn guest_dispatch_checks_attribute_capabilities_and_admits_read_only_requests() -> TestResult {
     DECLARE_ATTRIBUTES.with(|v| v.set(true));
     ATTRIBUTE_CALLS.with(|v| v.set(0));
     let mut dispatcher = setup()?;
@@ -843,7 +845,10 @@ fn guest_dispatch_checks_attribute_interfaces_and_admits_read_only_requests() ->
     let (read, data) = operation(AttributeAction::GetPermissions)?;
     let reply = call(&mut dispatcher, read, data)?;
     assert_eq!(
-        p::decode_attribute_result(ah_vfs_storage::AttributeExpectation::Permissions, reply)?,
+        p::decode_attribute_result(
+            ah_vfs_storage::adapter::AttributeExpectation::Permissions,
+            reply
+        )?,
         AttributeResult::Permissions(Permissions::new(0o440)?)
     );
     let (write, data) = operation(AttributeAction::SetPermissions(Permissions::new(0o600)?))?;

@@ -272,10 +272,10 @@ impl TestLookup {
         )
     }
 
-    pub fn selection() -> storage::DirectorySelection {
-        storage::DirectorySelection::from_lookup(
+    pub fn selection() -> storage::adapter::DirectorySelection {
+        storage::adapter::DirectorySelection::from_lookup(
             storage::StoragePath::root(),
-            storage::DirectoryIdentity::from_bytes([1; 16]),
+            storage::adapter::DirectoryIdentity::from_bytes([1; 16]),
         )
     }
 }
@@ -404,7 +404,7 @@ impl OperationLookup for TestLookup {
         _: Option<EntrySlot<'a>>,
         _: &'a ObservedEntry,
         _: storage::ListRequest,
-    ) -> StorageFuture<'a, storage::DirectorySelection> {
+    ) -> StorageFuture<'a, storage::adapter::DirectorySelection> {
         Box::pin(async { Ok(Self::selection()) })
     }
 }

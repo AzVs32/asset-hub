@@ -3,7 +3,7 @@ use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFa
 use ah_vfs::application::port::*;
 use ah_vfs::domain::InstanceId;
 use ah_vfs_storage::{BackendFailure, EntryName, Failure, Operation, Rejection, StorageError};
-use ah_vfs_storage::{ContractViolation, EntryExpectation};
+use ah_vfs_storage::{ContractViolation, adapter::EntryExpectation};
 use futures_util::FutureExt;
 use std::{
     collections::HashMap,
@@ -483,7 +483,7 @@ impl Generation {
             let context = OpenContext::new(id(&raw)?, c::request_object(Some(config))?.into());
             let capacity = self.reserve()?;
             let storage = self.driver.open(context).await?;
-            validate_storage_extensions(self.driver.info().capabilities(), storage.as_ref())?;
+            validate_storage_capabilities(self.driver.info().capabilities(), storage.as_ref())?;
             let chunk_size = u32::try_from(storage.chunk_size().get())
                 .map_err(c::protocol_violation_with_source)?;
             if chunk_size as usize > p::MAX_DATA_BYTES {

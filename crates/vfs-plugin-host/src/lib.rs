@@ -10,8 +10,9 @@ use ah_vfs::application::driver_info::DriverInfo;
 use ah_vfs::application::dto::*;
 use ah_vfs::application::port::*;
 use ah_vfs_storage::{
-    AttributeRequest, AttributeResult, AttributeSupport, BoundListRequest, DirectoryPage,
-    DirectorySelection, Entry, EntryExpectation, EntryName, MutationBinding, StoragePath,
+    AttributeRequest, AttributeResult, DirectoryPage, Entry, EntryName, MutationBinding,
+    StoragePath,
+    adapter::{BoundListRequest, DirectorySelection, EntryExpectation},
 };
 use ah_vfs_storage::{
     CreateDirectoryRequest, LinkTarget, ListRequest, ReadLinkRequest, ReadRequest, RemoveKind,
@@ -512,8 +513,6 @@ impl RemoteStorage {
             .map_err(|error| convert::storage_error(operation, operation.may_mutate(), error))
     }
 }
-// When traversal cannot redirect the operand, verify the selected address
-// rather than accepting an arbitrary response for this request.
 impl Storage for RemoteStorage {
     fn is_stale(&self) -> bool {
         self.resource.runtime.is_stale()
@@ -521,19 +520,14 @@ impl Storage for RemoteStorage {
     fn chunk_size(&self) -> NonZeroUsize {
         self.chunk_size
     }
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
-        let (permissions, xattrs) = self.support();
-        (permissions.can_read() || xattrs.can_read()).then_some(self)
-    }
-
-    fn storage_capabilities(&self) -> Option<ah_vfs_storage::Capabilities> {
-        Some(self.driver_info.capabilities())
+    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+        self.driver_info.capabilities()
     }
 
     fn begin_lookup(&self, op: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {
         Box::pin(async move {
-            let Some(purpose) = p::encode_lookup_purpose(op)
-                .filter(|_| self.driver_info.capabilities().supports(op))
+            let Some(purpose) =
+                p::encode_lookup_purpose(op).filter(|_| self.capabilities().supports(op))
             else {
                 return Err(StorageError::without_effects(
                     op,
@@ -587,7 +581,7 @@ impl Storage for RemoteStorage {
             }
             Ok(Box::new(RemoteLookup {
                 operation: op,
-                binding: self.mutation_binding(),
+                binding: self.capabilities().mutation_binding(),
                 purpose,
                 storage: self.resource.handle,
                 resource,
@@ -621,7 +615,7 @@ impl Storage for RemoteStorage {
 
     fn list_page<'a>(&'a self, bound: &'a BoundListRequest) -> StorageFuture<'a, DirectoryPage> {
         Box::pin(async move {
-            if !self.driver_info.capabilities().list() {
+            if !self.capabilities().list() {
                 return Err(StorageError::without_effects(
                     Operation::List,
                     Failure::Rejected(Rejection::Unsupported),
@@ -866,7 +860,7 @@ impl OperationLookup for RemoteLookup {
             Ok(Box::new(RemoteReader {
                 resource: Some(self.stream_resource(p::ResourceKind::Reader, handle)?),
                 eof: false,
-                progress: ah_vfs_storage::ReadProgress::new(request.range()),
+                progress: ah_vfs_storage::adapter::ReadProgress::new(request.range()),
             }) as Box<dyn StorageFileReader>)
         })
     }
@@ -880,7 +874,7 @@ impl OperationLookup for RemoteLookup {
             let target = self.wire_slot(slot, request.path())?;
             let mode = match request.mode() {
                 WriteMode::CreateNew => p::WriteMode::CreateNew,
-                WriteMode::CreateOrReplace => p::WriteMode::Replace,
+                WriteMode::CreateOrReplace => p::WriteMode::CreateOrReplace,
             };
             let publication = match request.publication() {
                 ah_vfs_storage::Publication::Staged => p::Publication::Staged,
@@ -1101,7 +1095,7 @@ impl OperationLookup for RemoteLookup {
 struct RemoteReader {
     resource: Option<Resource>,
     eof: bool,
-    progress: ah_vfs_storage::ReadProgress,
+    progress: ah_vfs_storage::adapter::ReadProgress,
 }
 impl StorageFileReader for RemoteReader {
     fn next_chunk(&mut self) -> StorageFuture<'_, Option<Vec<u8>>> {
@@ -1223,12 +1217,5 @@ impl StorageFileWriter for RemoteWriter {
                 .await
                 .map_err(|error| convert::storage_error(Operation::Write, false, error))
         })
-    }
-}
-
-impl StorageAttributes for RemoteStorage {
-    fn support(&self) -> (AttributeSupport, AttributeSupport) {
-        let caps = self.driver_info.capabilities();
-        (caps.permissions(), caps.xattrs())
     }
 }

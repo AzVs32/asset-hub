@@ -188,16 +188,6 @@ impl ListRequest {
         self.after.as_ref()
     }
 
-    /// Bind the independently established selection for this enumeration.
-    /// This checks address and identity agreement. The executor verifies the
-    /// lifetime of the selection separately.
-    pub fn bind_selection(
-        &self,
-        selection: DirectorySelection,
-    ) -> Result<BoundListRequest, ListBindingError> {
-        self.clone().into_bound(selection)
-    }
-
     /// Bind an owned request without cloning its address or cursor. This checks
     /// value agreement only. The executor still owns live handle validation.
     pub fn into_bound(

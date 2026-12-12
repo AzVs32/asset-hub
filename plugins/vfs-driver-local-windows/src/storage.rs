@@ -2,8 +2,9 @@
 
 use ah_vfs::application::port::{DirectoryBindings, OperationLookup, Storage, StorageFuture};
 use ah_vfs_storage::{
-    BackendFailure, BoundListRequest, Capabilities, DirectoryCursor, DirectoryPage,
-    DirectorySelection, Failure, Operation, Rejection, StorageError,
+    BackendFailure, Capabilities, DirectoryCursor, DirectoryPage, Failure, Operation, Rejection,
+    StorageError,
+    adapter::{BoundListRequest, DirectorySelection},
 };
 
 use cap_std::fs::Dir;
@@ -80,8 +81,8 @@ impl Storage for WindowsLocalStorage {
         NonZeroUsize::new(CHUNK_SIZE).unwrap_or(NonZeroUsize::MIN)
     }
 
-    fn storage_capabilities(&self) -> Option<Capabilities> {
-        Some(crate::driver::WindowsLocalDriver::supported_capabilities())
+    fn capabilities(&self) -> Capabilities {
+        crate::driver::WindowsLocalDriver::supported_capabilities()
     }
 
     fn begin_lookup(&self, operation: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {

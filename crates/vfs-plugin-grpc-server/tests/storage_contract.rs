@@ -530,7 +530,7 @@ impl FormalSession {
         let (lookup, slot) = self.bound_slot(path, "write").await?;
         let mode = match mode {
             d::WriteMode::CreateNew => p::WriteMode::CreateNew,
-            d::WriteMode::CreateOrReplace => p::WriteMode::Replace,
+            d::WriteMode::CreateOrReplace => p::WriteMode::CreateOrReplace,
         };
         let reply = self
             .execute(
@@ -658,7 +658,7 @@ fn mkdir(path: &str, mode: CreateDirectoryMode) -> TestResult<Call> {
 async fn select_listing(
     session: &mut FormalSession,
     request: &ListOperand,
-) -> TestResult<d::DirectorySelection> {
+) -> TestResult<d::adapter::DirectorySelection> {
     Ok(session
         .storage
         .select_directory(request, Default::default())
@@ -667,7 +667,7 @@ async fn select_listing(
 
 async fn wire_page(
     session: &mut FormalSession,
-    bound: &d::BoundListRequest,
+    bound: &d::adapter::BoundListRequest,
 ) -> TestResult<(p::Page, Vec<u8>)> {
     let reply = session
         .call(p::StorageOp::List(p::encode_list(bound)))
@@ -1128,17 +1128,17 @@ impl Storage for RepeatsFirstPage {
         self.0.chunk_size()
     }
 
-    fn mutation_binding(&self) -> d::MutationBinding {
-        self.0.mutation_binding()
+    fn capabilities(&self) -> d::Capabilities {
+        self.0.capabilities()
     }
 
     fn list_page<'a>(
         &'a self,
-        bound: &'a d::BoundListRequest,
+        bound: &'a d::adapter::BoundListRequest,
     ) -> StorageFuture<'a, d::DirectoryPage> {
         Box::pin(async move {
             let first = d::ListRequest::new(bound.selection().address().clone(), bound.size())
-                .bind_selection(bound.selection().clone())
+                .into_bound(bound.selection().clone())
                 .map_err(|cause| {
                     vfs_plugin_codec::storage_protocol_violation_with_source(
                         d::Operation::List,
@@ -1166,7 +1166,7 @@ async fn grpc_rejects_a_first_page_returned_for_a_continuation() -> TestResult {
     let (wire, data) = wire_page(&mut listing, &first).await?;
     let page = p::decode_page(&first, wire, &data)?;
     let cursor = page.continuation().ok_or("expected continuation")?;
-    let next = d::ListRequest::continuing(cursor, size).bind_selection(selection)?;
+    let next = d::ListRequest::continuing(cursor, size).into_bound(selection)?;
 
     let reply = listing
         .call(p::StorageOp::List(p::encode_list(&next)))

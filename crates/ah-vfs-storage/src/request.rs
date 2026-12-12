@@ -247,11 +247,6 @@ pub enum WriteMode {
     /// Unlike [`crate::XattrWriteMode::Replace`], absence is allowed.
     CreateOrReplace,
 }
-impl WriteMode {
-    /// Compatibility spelling for create-or-replace, including absent files.
-    #[allow(non_upper_case_globals)]
-    pub const Replace: Self = Self::CreateOrReplace;
-}
 /// Visibility required when a staged write commits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Publication {

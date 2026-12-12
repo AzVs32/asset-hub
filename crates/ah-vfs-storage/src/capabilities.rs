@@ -26,102 +26,31 @@ impl ReadSupport {
         }
     }
 }
-/// A nonempty set of write modes. There is no empty mode set to contradict
-/// an atomic-publication promise; absence of writing is WriteSupport::None.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WriteModes {
-    /// Only absent destinations may be written.
-    CreateNew,
-    /// Only create-or-replace requests are supported.
-    CreateOrReplace,
-    /// Both existence policies are supported.
-    Both,
-}
-impl WriteModes {
-    /// Compatibility spelling for create-or-replace, including absent files.
-    #[allow(non_upper_case_globals)]
-    pub const Replace: Self = Self::CreateOrReplace;
-
-    /// Whether the requested existence policy is available.
-    pub fn supports(self, mode: WriteMode) -> bool {
-        // Enumerate both axes: adding a mode or declaration must force a review.
-        match (self, mode) {
-            (Self::CreateNew | Self::Both, WriteMode::CreateNew)
-            | (Self::CreateOrReplace | Self::Both, WriteMode::CreateOrReplace) => true,
-            (Self::CreateNew, WriteMode::CreateOrReplace)
-            | (Self::CreateOrReplace, WriteMode::CreateNew) => false,
-        }
-    }
-}
-/// Supported complete-file writes and their publication guarantees.
+/// Strongest publication offered for each independent existence policy.
+/// An absent mode is unsupported. Atomic visibility also satisfies a staged
+/// request, but never promises crash durability.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum WriteSupport {
-    /// No file writes.
-    #[default]
-    None,
-    /// All writes stage until commit. Atomic visibility never implies crash durability.
-    #[non_exhaustive]
-    Staged {
-        /// Supported existence policies.
-        modes: WriteModes,
-        /// Whether every listed mode can publish atomically.
-        atomic_publish: bool,
-    },
-    /// Both modes are staged, but only the named mode can publish atomically.
-    #[non_exhaustive]
-    Mixed {
-        /// The only mode with atomic publication.
-        atomic: WriteMode,
-    },
+pub struct WriteSupport {
+    /// Publication when the destination must be absent.
+    pub create_new: Option<Publication>,
+    /// Publication when creating or replacing a regular file.
+    pub create_or_replace: Option<Publication>,
 }
-impl WriteSupport {
-    /// Declare staged writes with an explicit, nonempty set of supported modes.
-    pub fn staged(modes: WriteModes, atomic_publish: bool) -> Self {
-        Self::Staged {
-            modes,
-            atomic_publish,
-        }
-    }
-    /// Declare the strongest publication for each mode. `None` disables that mode.
-    /// Uniform declarations retain the same representation as [`Self::staged`].
-    pub fn per_mode(
-        create_new: Option<Publication>,
-        create_or_replace: Option<Publication>,
-    ) -> Self {
-        use Publication::{Atomic, Staged};
-        match (create_new, create_or_replace) {
-            (None, None) => Self::None,
-            (Some(p), None) => Self::staged(WriteModes::CreateNew, p == Atomic),
-            (None, Some(p)) => Self::staged(WriteModes::CreateOrReplace, p == Atomic),
-            (Some(Atomic), Some(Staged)) => Self::Mixed {
-                atomic: WriteMode::CreateNew,
-            },
-            (Some(Staged), Some(Atomic)) => Self::Mixed {
-                atomic: WriteMode::CreateOrReplace,
-            },
-            (Some(Atomic), Some(Atomic)) => Self::staged(WriteModes::Both, true),
-            (Some(Staged), Some(Staged)) => Self::staged(WriteModes::Both, false),
-        }
-    }
 
-    /// Atomic publication also satisfies a staged request for the same mode.
+impl WriteSupport {
+    /// Whether this mode can meet the requested visibility at commit.
     pub fn supports(self, mode: WriteMode, publication: Publication) -> bool {
-        // A new guarantee cannot inherit atomic support merely by being non-Staged.
-        let requires_atomic = match publication {
-            Publication::Staged => false,
-            Publication::Atomic => true,
+        let offered = match mode {
+            WriteMode::CreateNew => self.create_new,
+            WriteMode::CreateOrReplace => self.create_or_replace,
         };
-        match self {
-            Self::None => false,
-            Self::Mixed { atomic } => !requires_atomic || mode == atomic,
-            Self::Staged {
-                modes,
-                atomic_publish,
-            } => modes.supports(mode) && (!requires_atomic || atomic_publish),
+        match publication {
+            Publication::Staged => offered.is_some(),
+            Publication::Atomic => offered == Some(Publication::Atomic),
         }
     }
 }
+
 /// Directory representation and persistence guarantees.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -381,10 +310,9 @@ impl Capabilities {
                 ReadSupport::Sequential | ReadSupport::Range => true,
             },
             Operation::ReadLink => self.read_link,
-            Operation::Write => match self.write {
-                WriteSupport::None => false,
-                WriteSupport::Staged { .. } | WriteSupport::Mixed { .. } => true,
-            },
+            Operation::Write => {
+                self.write.create_new.is_some() || self.write.create_or_replace.is_some()
+            }
             Operation::CreateDirectory => self.directories.can_create(),
             Operation::Rename => match self.rename {
                 RenameSupport::None => false,
@@ -400,14 +328,6 @@ impl Capabilities {
     /// for ranges, publication guarantees and rename modes.
     pub fn require(self, operation: Operation) -> Result<(), Rejection> {
         require(self.supports(operation))
-    }
-
-    /// The attribute interface and its declared access levels, if present.
-    pub fn attributes(self) -> Option<(AttributeSupport, AttributeSupport)> {
-        match (self.permissions, self.xattrs) {
-            (AttributeSupport::None, AttributeSupport::None) => None,
-            support => Some(support),
-        }
     }
 
     /// Reject an unsupported read offset before opening the file.

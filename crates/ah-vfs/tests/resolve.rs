@@ -11,6 +11,7 @@ use ah_vfs::resolve::{
     LookupPort, MAX_SYMLINK_EXPANSIONS, ResolveFailure, Resolver, SymlinkTraversal,
     prepare_link_target,
 };
+use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection, RenameDestination};
 use ah_vfs_storage::*;
 use std::{collections::BTreeMap, error::Error, sync::Arc};
 
@@ -319,7 +320,7 @@ fn decide_destination(
     let canonical = match destination {
         ObservedDestination::Missing => {
             lookup.check_missing_target_shape(address, source == EntryType::Directory)?;
-            ah_vfs_storage::RenameDestination::Missing
+            RenameDestination::Missing
         }
         ObservedDestination::SameSlot => {
             lookup.check_existing_target(address, source)?;
@@ -327,11 +328,11 @@ fn decide_destination(
         }
         ObservedDestination::Occupied(kind) => {
             lookup.check_existing_target(address, kind)?;
-            ah_vfs_storage::RenameDestination::Occupied(kind)
+            RenameDestination::Occupied(kind)
         }
         ObservedDestination::NonEmptyDirectory => {
             lookup.check_existing_target(address, EntryType::Directory)?;
-            ah_vfs_storage::RenameDestination::NonEmptyDirectory
+            RenameDestination::NonEmptyDirectory
         }
     };
     let request = RenameRequest::new(source_address.clone(), address.clone(), operand.mode())

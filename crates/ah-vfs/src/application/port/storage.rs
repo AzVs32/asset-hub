@@ -1,11 +1,10 @@
 //! Storage entry operations and file byte streams, independent of plugin transport.
 
-use super::StorageAttributes;
 use ah_vfs_storage::{
-    AttributeRequest, AttributeResult, BoundListRequest, Capabilities, CreateDirectoryRequest,
-    DirectoryCursor, DirectoryPage, DirectorySelection, EntryExpectation, ListRequest,
-    MutationBinding, ReadProgress, ReadRange, ReadRequest, RemoveRequest, RenameRequest,
-    StatRequest, WriteRequest,
+    AttributeRequest, AttributeResult, Capabilities, CreateDirectoryRequest, DirectoryCursor,
+    DirectoryPage, ListRequest, ReadRange, ReadRequest, RemoveRequest, RenameRequest, StatRequest,
+    WriteRequest,
+    adapter::{BoundListRequest, DirectorySelection, EntryExpectation, ReadProgress},
 };
 use ah_vfs_storage::{
     BackendFailure, Entry, EntryName, EntryType, LinkTarget, ReadLinkRequest, StoragePath,
@@ -30,23 +29,9 @@ pub trait Storage: Send + Sync {
         false
     }
 
-    /// Present when the driver implements at least one attribute family.
-    fn attributes(&self) -> Option<&dyn StorageAttributes> {
-        None
-    }
-
-    /// The mutation binding guarantee this implementation provides. It must
-    /// match the driver's declaration for every opened instance.
-    fn mutation_binding(&self) -> MutationBinding {
-        self.storage_capabilities()
-            .map(|caps| caps.mutation_binding())
-            .unwrap_or_default()
-    }
-
-    /// The declared capabilities, when available on the opened port.
-    fn storage_capabilities(&self) -> Option<Capabilities> {
-        None
-    }
+    /// The complete driver declaration, stable for this handle's lifetime.
+    /// This performs no I/O and must match the capabilities advertised at open.
+    fn capabilities(&self) -> Capabilities;
 
     /// Preferred transfer chunk size, shared by reads and writes. Plugin proxies
     /// cache a validated, bounded value during open; this getter performs no I/O.
@@ -461,19 +446,12 @@ fn unsupported<T: Send + 'static>(operation: Operation) -> StorageFuture<'static
     })
 }
 
-/// Compare the complete declaration when supplied by the port. Always check
-/// the actual attribute interface and the mutation binding guarantee.
-/// No instance capability negotiation or backend probing is performed.
-pub fn validate_storage_extensions(
+/// Reject an opened instance whose guarantees differ from its driver declaration.
+pub fn validate_storage_capabilities(
     declared: Capabilities,
     storage: &dyn Storage,
 ) -> Result<(), crate::application::driver_error::LifecycleError> {
-    if storage
-        .storage_capabilities()
-        .is_some_and(|actual| actual != declared)
-        || declared.attributes() != storage.attributes().map(StorageAttributes::support)
-        || declared.mutation_binding() != storage.mutation_binding()
-    {
+    if storage.capabilities() != declared {
         return Err(crate::application::driver_error::LifecycleError::new(
             crate::application::driver_error::LifecycleFailure::InvalidDeclaration,
         ));
