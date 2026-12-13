@@ -2,7 +2,7 @@ use crate::input::IdInput;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn::parse_quote;
+use syn::{Generics, Ident, WherePredicate, ext::IdentExt, parse::Parser, parse_quote};
 
 pub(crate) fn expand(input: IdInput<'_>) -> syn::Result<TokenStream> {
     let capabilities = &input.capabilities;
@@ -23,6 +23,13 @@ pub(crate) fn expand(input: IdInput<'_>) -> syn::Result<TokenStream> {
         output.extend(expand_parse(&input));
     }
     Ok(output)
+}
+
+// Each capability extends a fresh copy of the struct's original bounds.
+fn with_bound(generics: &Generics, predicate: WherePredicate) -> Generics {
+    let mut generics = generics.clone();
+    generics.make_where_clause().predicates.push(predicate);
+    generics
 }
 
 fn expand_deref(input: &IdInput<'_>) -> TokenStream {
@@ -57,10 +64,7 @@ fn expand_generate(input: &IdInput<'_>) -> syn::Result<TokenStream> {
     let name = input.name;
     let value = input.value;
     let runtime = runtime_path(name.span())?;
-    let mut generics = input.generics.clone();
-    generics.make_where_clause().predicates.push(parse_quote!(
-        #value: #runtime::Generate
-    ));
+    let generics = with_bound(input.generics, parse_quote!(#value: #runtime::Generate));
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
         // Identity generation is explicit; there is no default identity.
@@ -83,10 +87,7 @@ fn expand_generate(input: &IdInput<'_>) -> syn::Result<TokenStream> {
 fn expand_display(input: &IdInput<'_>) -> TokenStream {
     let name = input.name;
     let value = input.value;
-    let mut generics = input.generics.clone();
-    generics.make_where_clause().predicates.push(parse_quote!(
-        #value: ::core::fmt::Display
-    ));
+    let generics = with_bound(input.generics, parse_quote!(#value: ::core::fmt::Display));
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     quote! {
         impl #impl_generics ::core::fmt::Display for #name #type_generics #where_clause {
@@ -100,10 +101,7 @@ fn expand_display(input: &IdInput<'_>) -> TokenStream {
 fn expand_parse(input: &IdInput<'_>) -> TokenStream {
     let name = input.name;
     let value = input.value;
-    let mut generics = input.generics.clone();
-    generics.make_where_clause().predicates.push(parse_quote!(
-        #value: ::core::str::FromStr
-    ));
+    let generics = with_bound(input.generics, parse_quote!(#value: ::core::str::FromStr));
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     quote! {
         impl #impl_generics ::core::str::FromStr for #name #type_generics #where_clause {
@@ -133,12 +131,24 @@ fn expand_parse(input: &IdInput<'_>) -> TokenStream {
 }
 
 fn runtime_path(span: Span) -> syn::Result<TokenStream> {
-    match crate_name("ah-id").map_err(|error| syn::Error::new(span, error.to_string()))? {
+    let runtime = crate_name("ah-id").map_err(|error| {
+        syn::Error::new(
+            span,
+            format!("cannot resolve `ah-id` for #[id(generate)] ({error})"),
+        )
+    })?;
+    match runtime {
         // Also works in integration tests and examples within the ah-id package.
         FoundCrate::Itself => Ok(quote!(::ah_id)),
         FoundCrate::Name(name) => {
-            let name = syn::Ident::new(&name, span);
-            Ok(quote!(::#name))
+            let mut ident = Ident::parse_any.parse_str(&name).map_err(|_| {
+                syn::Error::new(
+                    span,
+                    format!("invalid Rust identifier for the `ah-id` dependency: `{name}`"),
+                )
+            })?;
+            ident.set_span(span);
+            Ok(quote!(::#ident))
         }
     }
 }

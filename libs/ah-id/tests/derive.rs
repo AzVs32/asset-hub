@@ -244,6 +244,95 @@ mod generic {
         assert_eq!(GenericId::<u16>::new(), "42".parse()?);
         Ok(())
     }
+
+    #[derive(ah_id::Id)]
+    #[id(generate, display, parse, as_ref, deref)]
+    struct FlexibleId<T>(T);
+
+    #[test]
+    fn each_capability_requires_only_its_own_bound() -> Result<(), std::num::ParseIntError> {
+        // Each value implements just one of Generate, FromStr and Display.
+        let generated = FlexibleId::<super::Opaque>::new();
+        assert_eq!(generated.as_ref(), &super::Opaque);
+
+        type ParsedId = FlexibleId<super::Number>;
+        let parsed: ParsedId = "17".parse()?;
+        assert_eq!(parsed.as_ref(), &super::Number(17));
+        assert_eq!(ParsedId::try_from("bad").err(), "bad".parse::<u32>().err());
+        assert_eq!(
+            ParsedId::try_from(String::from("23"))?.as_ref(),
+            &super::Number(23)
+        );
+
+        let displayed = FlexibleId(format_args!("stored"));
+        assert_eq!(displayed.to_string(), "stored");
+
+        struct Owned(String);
+        let id = FlexibleId(Owned(String::from("borrowed")));
+        let value: &Owned = &id;
+        assert_eq!(value.0, "borrowed");
+        assert!(std::ptr::eq(value, id.as_ref()));
+        Ok(())
+    }
+
+    struct Key<'a, T, U, const N: usize> {
+        owner: &'a T,
+        parts: [U; N],
+    }
+
+    impl<T: fmt::Display, U: fmt::Debug, const N: usize> fmt::Display for Key<'_, T, U, N> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}:{:?}", self.owner, self.parts)
+        }
+    }
+
+    #[derive(ah_id::Id)]
+    #[id(display, as_ref, deref)]
+    struct BorrowedId<'a, T, U = u8, const N: usize = 2>(Key<'a, T, U, N>);
+
+    #[test]
+    fn added_bounds_preserve_lifetimes_and_generic_defaults() {
+        let owner = String::from("order");
+        let id: BorrowedId<'_, String> = BorrowedId(Key {
+            owner: &owner,
+            parts: [1, 2],
+        });
+        assert_eq!(id.to_string(), "order:[1, 2]");
+        assert!(std::ptr::eq(id.as_ref().owner, &owner));
+
+        let other: BorrowedId<'_, String, u16, 1> = BorrowedId(Key {
+            owner: &owner,
+            parts: [256],
+        });
+        assert_eq!(other.parts, [256]);
+        assert_eq!(other.to_string(), "order:[256]");
+    }
+
+    trait Schema {
+        type Key;
+    }
+
+    #[derive(ah_id::Id)]
+    #[id(generate, display, parse, as_ref, deref)]
+    struct ProjectedId<S>(S::Key)
+    where
+        S: Schema;
+
+    #[test]
+    fn bounds_apply_to_the_associated_value_not_the_schema() -> Result<(), std::num::ParseIntError>
+    {
+        struct Order;
+        impl Schema for Order {
+            type Key = Value<u32>;
+        }
+
+        let generated = ProjectedId::<Order>::new();
+        let restored: ProjectedId<Order> = generated.to_string().parse()?;
+        let key: &Value<u32> = &restored;
+        assert_eq!(key, generated.as_ref());
+        assert_eq!(key, &Value(42));
+        Ok(())
+    }
 }
 
 mod hygiene {
