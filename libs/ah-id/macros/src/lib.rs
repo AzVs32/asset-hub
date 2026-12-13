@@ -3,10 +3,12 @@
 //! Applications should use the `ah_id::Id` re-export, alongside the value types
 //! and `Generate` trait provided by `ah-id`.
 
+use crate::input::IdInput;
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
 mod expand;
+mod input;
 
 /// Derive selected ID capabilities for a tuple struct with one private field.
 ///
@@ -17,7 +19,8 @@ mod expand;
 #[proc_macro_derive(Id, attributes(id))]
 pub fn derive_id(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    expand::derive(input)
+    IdInput::parse(&input)
+        .and_then(expand::expand)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

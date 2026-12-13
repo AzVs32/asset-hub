@@ -3,6 +3,7 @@
 
 执行和日志由仓库 .github/checks 提供，本文件只定义 ah-id 的检查内容。
 """
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -51,14 +52,28 @@ def check_packages(ctx):
         ctx.cargo("编译打包产物", "check", "--manifest-path", str(runtime), "--all-features", "--config", patch, locked=False)
 
 
+def check_feature_matrix(ctx, features):
+    """按 Cargo.toml 中的声明顺序枚举所有组合，包括空集。"""
+    names = [name for name in features if name != "default"]
+    total = 2 ** len(names)
+    matrix = (group for size in range(len(names) + 1) for group in combinations(names, size))
+    for index, group in enumerate(matrix, start=1):
+        selected = ",".join(group)
+        phase = f"Feature 组合 {index:02d}/{total:02d}：{selected or '无功能'}"
+        args = ["--features", selected] if group else []
+        ctx.cargo(phase, "test", "--no-default-features", *args)
+
+
 def check_package(ctx):
     """本机和容器共用的检查清单；ctx 提供命令执行、环境和日志能力。"""
     ctx.cargo("格式检查", "fmt", "--all", "--", "--check", locked=False)
+    # Workspace 测试还覆盖宏包和 default 标记，矩阵则始终显式关闭默认功能。
     ctx.cargo("默认功能测试", "test", "--workspace")
     ctx.cargo("全部功能测试", "test", "--workspace", "--all-features")
-    ctx.cargo("无默认功能测试", "test", "--no-default-features")
+    manifest = tomllib.loads((ctx.root / "Cargo.toml").read_text(encoding="utf-8"))
+    check_feature_matrix(ctx, manifest["features"])
     # 示例声明所需功能；分别验证独立使用及启用派生宏的用法。
-    for example in tomllib.loads((ctx.root / "Cargo.toml").read_text(encoding="utf-8"))["example"]:
+    for example in manifest["example"]:
         required = example.get("required-features", [])
         feature_sets = [required] if "derive" in required else [required, [*required, "derive"]]
         for features in feature_sets:

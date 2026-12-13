@@ -96,6 +96,70 @@ fn generate_is_independent_of_display_and_parsing() {
     assert_eq!(GeneratedOpaque::generate(), GeneratedOpaque(Opaque));
 }
 
+mod delegation {
+    use ah_id::Generate;
+    use std::{cell::RefCell, num::ParseIntError, str::FromStr};
+
+    thread_local! {
+        static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Value(u32);
+
+    impl Generate for Value {
+        fn generate() -> Self {
+            CALLS.with_borrow_mut(|calls| calls.push("generate"));
+            Self(42)
+        }
+    }
+
+    impl FromStr for Value {
+        type Err = ParseIntError;
+
+        fn from_str(text: &str) -> Result<Self, Self::Err> {
+            CALLS.with_borrow_mut(|calls| calls.push("parse"));
+            text.parse().map(Self)
+        }
+    }
+
+    #[derive(ah_id::Id, Debug, PartialEq)]
+    #[id(generate, parse)]
+    struct Id(Value);
+
+    // Derived entry points wrap the value directly, even with a manual conversion.
+    impl TryFrom<Value> for Id {
+        type Error = ();
+
+        fn try_from(value: Value) -> Result<Self, Self::Error> {
+            CALLS.with_borrow_mut(|calls| calls.push("try_from_value"));
+            Ok(Self(value))
+        }
+    }
+
+    #[test]
+    fn each_generation_entry_point_generates_exactly_once() {
+        assert_eq!(Id::new(), Id(Value(42)));
+        assert_eq!(CALLS.take(), ["generate"]);
+        assert_eq!(Id::generate(), Id(Value(42)));
+        assert_eq!(CALLS.take(), ["generate"]);
+    }
+
+    #[test]
+    fn each_text_entry_point_only_parses_once_and_preserves_errors() {
+        for text in ["17", "invalid", "4294967296"] {
+            let expected = text.parse::<u32>().map(|number| Id(Value(number)));
+            let check = |actual: Result<Id, ParseIntError>| {
+                assert_eq!(actual, expected);
+                assert_eq!(CALLS.take(), ["parse"]);
+            };
+            check(Id::from_str(text));
+            check(Id::try_from(text));
+            check(Id::try_from(text.to_owned()));
+        }
+    }
+}
+
 // Run valid usage as ordinary Rust tests; modules only isolate test type names.
 mod as_ref {
     struct Value;
@@ -178,6 +242,95 @@ mod generic {
     fn generic_parameters_and_where_clauses_are_preserved() -> Result<(), std::num::ParseIntError> {
         assert_eq!(GenericId::<u32>::new(), "42".parse()?);
         assert_eq!(GenericId::<u16>::new(), "42".parse()?);
+        Ok(())
+    }
+
+    #[derive(ah_id::Id)]
+    #[id(generate, display, parse, as_ref, deref)]
+    struct FlexibleId<T>(T);
+
+    #[test]
+    fn each_capability_requires_only_its_own_bound() -> Result<(), std::num::ParseIntError> {
+        // Each value implements just one of Generate, FromStr and Display.
+        let generated = FlexibleId::<super::Opaque>::new();
+        assert_eq!(generated.as_ref(), &super::Opaque);
+
+        type ParsedId = FlexibleId<super::Number>;
+        let parsed: ParsedId = "17".parse()?;
+        assert_eq!(parsed.as_ref(), &super::Number(17));
+        assert_eq!(ParsedId::try_from("bad").err(), "bad".parse::<u32>().err());
+        assert_eq!(
+            ParsedId::try_from(String::from("23"))?.as_ref(),
+            &super::Number(23)
+        );
+
+        let displayed = FlexibleId(format_args!("stored"));
+        assert_eq!(displayed.to_string(), "stored");
+
+        struct Owned(String);
+        let id = FlexibleId(Owned(String::from("borrowed")));
+        let value: &Owned = &id;
+        assert_eq!(value.0, "borrowed");
+        assert!(std::ptr::eq(value, id.as_ref()));
+        Ok(())
+    }
+
+    struct Key<'a, T, U, const N: usize> {
+        owner: &'a T,
+        parts: [U; N],
+    }
+
+    impl<T: fmt::Display, U: fmt::Debug, const N: usize> fmt::Display for Key<'_, T, U, N> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}:{:?}", self.owner, self.parts)
+        }
+    }
+
+    #[derive(ah_id::Id)]
+    #[id(display, as_ref, deref)]
+    struct BorrowedId<'a, T, U = u8, const N: usize = 2>(Key<'a, T, U, N>);
+
+    #[test]
+    fn added_bounds_preserve_lifetimes_and_generic_defaults() {
+        let owner = String::from("order");
+        let id: BorrowedId<'_, String> = BorrowedId(Key {
+            owner: &owner,
+            parts: [1, 2],
+        });
+        assert_eq!(id.to_string(), "order:[1, 2]");
+        assert!(std::ptr::eq(id.as_ref().owner, &owner));
+
+        let other: BorrowedId<'_, String, u16, 1> = BorrowedId(Key {
+            owner: &owner,
+            parts: [256],
+        });
+        assert_eq!(other.parts, [256]);
+        assert_eq!(other.to_string(), "order:[256]");
+    }
+
+    trait Schema {
+        type Key;
+    }
+
+    #[derive(ah_id::Id)]
+    #[id(generate, display, parse, as_ref, deref)]
+    struct ProjectedId<S>(S::Key)
+    where
+        S: Schema;
+
+    #[test]
+    fn bounds_apply_to_the_associated_value_not_the_schema() -> Result<(), std::num::ParseIntError>
+    {
+        struct Order;
+        impl Schema for Order {
+            type Key = Value<u32>;
+        }
+
+        let generated = ProjectedId::<Order>::new();
+        let restored: ProjectedId<Order> = generated.to_string().parse()?;
+        let key: &Value<u32> = &restored;
+        assert_eq!(key, generated.as_ref());
+        assert_eq!(key, &Value(42));
         Ok(())
     }
 }
