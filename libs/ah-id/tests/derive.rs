@@ -96,6 +96,70 @@ fn generate_is_independent_of_display_and_parsing() {
     assert_eq!(GeneratedOpaque::generate(), GeneratedOpaque(Opaque));
 }
 
+mod delegation {
+    use ah_id::Generate;
+    use std::{cell::RefCell, num::ParseIntError, str::FromStr};
+
+    thread_local! {
+        static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Value(u32);
+
+    impl Generate for Value {
+        fn generate() -> Self {
+            CALLS.with_borrow_mut(|calls| calls.push("generate"));
+            Self(42)
+        }
+    }
+
+    impl FromStr for Value {
+        type Err = ParseIntError;
+
+        fn from_str(text: &str) -> Result<Self, Self::Err> {
+            CALLS.with_borrow_mut(|calls| calls.push("parse"));
+            text.parse().map(Self)
+        }
+    }
+
+    #[derive(ah_id::Id, Debug, PartialEq)]
+    #[id(generate, parse)]
+    struct Id(Value);
+
+    // Derived entry points wrap the value directly, even with a manual conversion.
+    impl TryFrom<Value> for Id {
+        type Error = ();
+
+        fn try_from(value: Value) -> Result<Self, Self::Error> {
+            CALLS.with_borrow_mut(|calls| calls.push("try_from_value"));
+            Ok(Self(value))
+        }
+    }
+
+    #[test]
+    fn each_generation_entry_point_generates_exactly_once() {
+        assert_eq!(Id::new(), Id(Value(42)));
+        assert_eq!(CALLS.take(), ["generate"]);
+        assert_eq!(Id::generate(), Id(Value(42)));
+        assert_eq!(CALLS.take(), ["generate"]);
+    }
+
+    #[test]
+    fn each_text_entry_point_only_parses_once_and_preserves_errors() {
+        for text in ["17", "invalid", "4294967296"] {
+            let expected = text.parse::<u32>().map(|number| Id(Value(number)));
+            let check = |actual: Result<Id, ParseIntError>| {
+                assert_eq!(actual, expected);
+                assert_eq!(CALLS.take(), ["parse"]);
+            };
+            check(Id::from_str(text));
+            check(Id::try_from(text));
+            check(Id::try_from(text.to_owned()));
+        }
+    }
+}
+
 // Run valid usage as ordinary Rust tests; modules only isolate test type names.
 mod as_ref {
     struct Value;

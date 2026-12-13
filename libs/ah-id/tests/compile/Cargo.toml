@@ -1,0 +1,10 @@
+[package]
+name = "ah-id-compile-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+ah-id = { path = "../..", default-features = false, features = ["derive"] }

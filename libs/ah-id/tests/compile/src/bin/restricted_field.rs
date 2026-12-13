@@ -1,0 +1,5 @@
+#[derive(ah_id::Id)]
+#[id(as_ref)]
+struct Id(pub(crate) u32);
+
+fn main() {}

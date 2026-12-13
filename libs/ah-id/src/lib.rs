@@ -29,6 +29,8 @@ mod nanoid;
 mod ulid;
 #[cfg(feature = "uuid_v7")]
 mod uuid_v7;
+#[cfg(any(feature = "uuid_v7", feature = "ulid", feature = "nanoid"))]
+mod value_macros;
 
 pub use error::InvalidIdError;
 pub use generate::Generate;
