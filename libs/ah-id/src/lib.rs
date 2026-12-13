@@ -23,13 +23,18 @@ extern crate self as ah_id;
 mod error;
 mod generate;
 
+// Group the files under values/ while preserving the original type paths.
 #[cfg(feature = "nanoid")]
+#[path = "values/nanoid.rs"]
 mod nanoid;
 #[cfg(feature = "ulid")]
+#[path = "values/ulid.rs"]
 mod ulid;
 #[cfg(feature = "uuid_v7")]
+#[path = "values/uuid_v7.rs"]
 mod uuid_v7;
 #[cfg(any(feature = "uuid_v7", feature = "ulid", feature = "nanoid"))]
+#[path = "values/macros.rs"]
 mod value_macros;
 
 pub use error::InvalidIdError;
