@@ -10,7 +10,7 @@
 
 ```toml
 [dependencies]
-ah-id = { version = "0.1.0", features = ["nanoid"] }
+ah-id = { version = "0.1.1", features = ["nanoid"] }
 ```
 
 | Feature | 提供的能力 |

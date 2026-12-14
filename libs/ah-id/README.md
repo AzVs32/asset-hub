@@ -10,7 +10,7 @@ Add the dependency to your `Cargo.toml`, enabling the value type you need:
 
 ```toml
 [dependencies]
-ah-id = { version = "0.1.0", features = ["nanoid"] }
+ah-id = { version = "0.1.1", features = ["nanoid"] }
 ```
 
 | Feature | Provides |
