@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+bon.workspace = true
 getset.workspace = true
 thiserror.workspace = true
 derive_more = { workspace = true, features = ["display", "into", "as_ref"] }

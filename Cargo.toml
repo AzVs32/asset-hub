@@ -11,7 +11,7 @@ repository = "https://github.com/AzVs32/asset-hub"
 authors = ["AzVs"]
 
 [workspace.dependencies]
-ah-id = "0.1.0"
+ah-id = "0.1.1"
 bon = "3.10.3"
 getset = "0.1.7"
 derive_more = {version = "2.1.1", default-features = false}
