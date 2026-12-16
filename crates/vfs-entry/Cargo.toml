@@ -1,0 +1,16 @@
+[package]
+name = "vfs-entry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vfs-storage.workspace = true
+
+thiserror.workspace = true
+derive_more = { workspace = true, features = ["display", "into", "as_ref"] }

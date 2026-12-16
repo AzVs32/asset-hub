@@ -11,6 +11,9 @@ repository = "https://github.com/AzVs32/asset-hub"
 authors = ["AzVs"]
 
 [workspace.dependencies]
+vfs-storage = { path = "crates/vfs-storage" }
+vfs-entry = { path = "crates/vfs-entry" }
+
 ah-id = "0.1.1"
 bon = "3.10.3"
 getset = "0.1.7"

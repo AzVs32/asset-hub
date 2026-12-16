@@ -1,18 +1,18 @@
-//! Validated entry names, storage paths, and entry types.
+//! Validated entry names, storage paths, and storage kinds.
 //!
 //! An [`EntryName`] identifies a single component of a [`StoragePath`].
 //! Parsing and joining paths do not access the filesystem.
 //!
-//! An [`EntryType`] identifies a type by its namespace and name.
-//! An [`EntryTypeRegistry`] records which types inherit from one another.
+//! A [`StorageKind`] identifies a storage kind by its namespace and name.
+//! A [`StorageKindRegistry`] records built-in kinds and those declared by drivers.
 
 mod address;
-mod entry_type;
+mod storage_kind;
 
 pub use address::{
     EntryName, EntryNameError, MAX_ENTRY_NAME_BYTES, MAX_PATH_BYTES, StoragePath, StoragePathError,
 };
-pub use entry_type::{
-    EntryType, EntryTypeError, EntryTypeRegistry, EntryTypeRegistryBuilder, EntryTypeRegistryError,
-    MAX_ENTRY_TYPE_BYTES,
+pub use storage_kind::{
+    MAX_STORAGE_KIND_BYTES, StorageKind, StorageKindError, StorageKindRegistry,
+    StorageKindRegistryBuilder, StorageKindRegistryError,
 };
