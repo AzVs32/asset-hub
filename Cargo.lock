@@ -3,10 +3,6 @@
 version = 4
 
 [[package]]
-name = "ah-hello"
-version = "0.1.0"
-
-[[package]]
 name = "bon"
 version = "3.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
