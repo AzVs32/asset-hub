@@ -1,0 +1,16 @@
+{
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true
+  },
+  "rust-analyzer.linkedProjects": [
+    "Cargo.toml",
+    "libs/ah-id/Cargo.toml",
+    "libs/ah-config/Cargo.toml"
+  ],
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.imports.granularity.group": "module",
+  "files.watcherExclude": {
+    "**/target/**": true
+  }
+}
