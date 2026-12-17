@@ -59,7 +59,7 @@ mod ah_example_vector_id {
     use super::ah_example_vector::Vector;
 
     #[derive(ah_id::Id, Debug, Clone, Copy, PartialEq, Eq)]
-    #[id(as_ref, deref)]
+    #[ah_id(as_ref, deref)]
     pub struct VectorId(Vector);
 
     #[derive(Debug, PartialEq, Eq)]

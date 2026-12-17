@@ -3,7 +3,7 @@ struct Value {
 }
 
 #[derive(ah_id::Id)]
-#[id(deref)]
+#[ah_id(deref)]
 struct Id(Value);
 
 fn main() {

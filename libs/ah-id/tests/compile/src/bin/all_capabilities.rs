@@ -24,7 +24,7 @@ impl FromStr for Value {
 }
 
 #[derive(ah_id::Id)]
-#[id(generate, display, parse, as_ref, deref)]
+#[ah_id(generate, display, parse, as_ref, deref)]
 struct Id(Value);
 
 fn main() -> Result<(), ParseIntError> {

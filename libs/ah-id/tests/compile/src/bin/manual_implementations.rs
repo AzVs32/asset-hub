@@ -1,7 +1,7 @@
 use std::fmt;
 
 #[derive(ah_id::Id)]
-#[id(as_ref)]
+#[ah_id(as_ref)]
 struct Id(u32);
 
 impl Id {

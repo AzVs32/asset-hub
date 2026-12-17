@@ -14,7 +14,7 @@
 
 #[cfg(feature = "derive")]
 #[derive(ah_id::Id, Debug, Clone, Copy, PartialEq, Eq)]
-#[id(generate, display, parse)]
+#[ah_id(generate, display, parse)]
 struct EventId(ah_id::Ulid);
 
 fn main() -> Result<(), ah_id::InvalidIdError> {

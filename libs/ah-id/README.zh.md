@@ -10,7 +10,7 @@
 
 ```toml
 [dependencies]
-ah-id = { version = "0.1.1", features = ["nanoid"] }
+ah-id = { version = "0.1.2", features = ["nanoid"] }
 ```
 
 | Feature | 提供的能力 |
@@ -22,9 +22,15 @@ ah-id = { version = "0.1.1", features = ["nanoid"] }
 
 设置 `default-features = false` 可以单独使用内置值类型。`Generate` 和 `InvalidIdError` 始终可用。
 
-派生宏要求结构体只有一个私有元组字段，并且至少指定一个选项：
+派生宏要求元组结构体只有一个私有字段。在结构体上用 `#[ah_id(...)]` 至少指定一个选项。选项可以分写在多个属性中，但每个选项只能出现一次。
 
-| `#[id(...)]` 选项 | 生成的接口 |
+```rust
+#[derive(ah_id::Id)]
+#[ah_id(generate, display, parse)]
+pub struct OrderId(ah_id::NanoId);
+```
+
+| `#[ah_id(...)]` 选项 | 生成的接口 |
 | --- | --- |
 | `generate` | `new()` 和 `ah_id::Generate`，委托内部值生成 |
 | `display` | `Display`，委托内部值显示 |
@@ -35,6 +41,12 @@ ah-id = { version = "0.1.1", features = ["nanoid"] }
 选项互相独立。`Clone`、`Copy`、`Eq`、`Hash` 等标准派生能力自行选择。宏不会生成可变访问或 `Default`。
 
 自动生成的解析和生成接口会直接包装合法的内部值，不会调用手写的 `TryFrom<Value>`。ID 的额外约束应放在内部值类型中，或者手动实现相应输入入口。文本格式由内部值的 `Display` 和 `FromStr` 约定。
+
+### 从 `#[id(...)]` 迁移
+
+从 `ah-id` 0.1.2 起，请用 `#[ah_id(...)]` 选择能力。旧写法仍可使用，每个结构体会收到一次弃用警告。
+
+请一次性迁移同一结构体上的所有 ID 选项。只要结构体上出现 `#[ah_id(...)]`，`Id` 就会忽略结构体和字段上的所有 `#[id]` 属性，留给其他派生宏使用。例如，`#[id(parse)] #[ah_id(display)]` 只会启用 `display`。
 
 ### 案例
 

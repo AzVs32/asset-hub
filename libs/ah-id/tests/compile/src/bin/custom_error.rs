@@ -12,7 +12,7 @@ impl FromStr for Value {
 }
 
 #[derive(ah_id::Id)]
-#[id(parse)]
+#[ah_id(parse)]
 struct Id(Value);
 
 fn main() {

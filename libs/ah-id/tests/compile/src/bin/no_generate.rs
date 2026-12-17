@@ -7,7 +7,7 @@ impl ah_id::Generate for Value {
 }
 
 #[derive(ah_id::Id)]
-#[id(as_ref)]
+#[ah_id(as_ref)]
 struct Id(Value);
 
 fn require<T: ah_id::Generate>() {}

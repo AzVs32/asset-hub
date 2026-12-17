@@ -4,10 +4,15 @@
 #![cfg(feature = "derive")]
 
 use serde_json::Value;
-use std::{env, error::Error, path::Path, process::Command};
+use std::{
+    env,
+    error::Error,
+    path::Path,
+    process::{Command, Output},
+};
 
-fn check(name: &str, code: Option<&str>, fragments: &[&str]) -> Result<(), Box<dyn Error>> {
-    let output = Command::new(env!("CARGO"))
+fn compile(name: &str) -> std::io::Result<Output> {
+    Command::new(env!("CARGO"))
         .args([
             "check",
             "--locked",
@@ -18,8 +23,11 @@ fn check(name: &str, code: Option<&str>, fragments: &[&str]) -> Result<(), Box<d
         .arg("--target-dir")
         .arg(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
         .args(["--bin", name])
-        .output()?;
+        .output()
+}
 
+fn check(name: &str, code: Option<&str>, fragments: &[&str]) -> Result<(), Box<dyn Error>> {
+    let output = compile(name)?;
     let mut saw_expected_error = false;
     let source = format!("{name}.rs");
     for line in std::str::from_utf8(&output.stdout)?.lines() {
@@ -79,11 +87,45 @@ mod pass {
     case!(single_capability, None);
     case!(all_capabilities, None);
     case!(multiple_attributes, None);
+    case!(foreign_id_attributes, None);
     case!(generic_id, None);
     case!(owned_value, None);
     case!(custom_error, None);
     case!(manual_implementations, None);
     case!(composite_key, None);
+
+    #[test]
+    fn legacy_attributes_warn_once_at_the_first_id() -> Result<(), Box<dyn Error>> {
+        let output = compile("legacy_attributes")?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut warnings = 0;
+        for line in std::str::from_utf8(&output.stdout)?.lines() {
+            let event: Value = serde_json::from_str(line)?;
+            let message = &event["message"];
+            if event["target"]["name"] != "legacy_attributes"
+                || message["code"]["code"] != "deprecated"
+            {
+                continue;
+            }
+            assert_eq!(message["level"], "warning");
+            assert!(
+                message["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("use #[ah_id(...)] instead of #[id(...)]")
+            );
+            let span = &message["spans"][0];
+            assert_eq!(span["is_primary"], true);
+            assert_eq!(span["text"][0]["text"], "#[id(display)]");
+            warnings += 1;
+        }
+        assert_eq!(warnings, 1);
+        Ok(())
+    }
 }
 
 mod shape {
@@ -97,20 +139,30 @@ mod shape {
     case!(unit_struct, None, "tuple struct");
     case!(enum_id, None, "tuple struct");
     case!(union_id, None, "tuple struct");
-    case!(field_attribute, None, "on the struct, not the field");
+    case!(
+        field_attribute,
+        None,
+        "#[ah_id(...)]",
+        "on the struct, not the field"
+    );
 }
 
 mod options {
     use super::*;
 
-    case!(missing_options, None, "at least one capability");
-    case!(bare_attribute, None, "attribute arguments", "id");
+    case!(
+        missing_options,
+        None,
+        "at least one capability",
+        "#[ah_id(...)]"
+    );
+    case!(bare_attribute, None, "attribute arguments", "ah_id");
     case!(empty_options, None, "at least one capability");
     case!(unknown_option, None, "unknown Id option");
     case!(duplicate_option, None, "duplicate Id capability");
     case!(duplicate_attributes, None, "duplicate Id capability");
-    case!(option_assignment, None, "bare flags");
-    case!(option_arguments, None, "bare flags");
+    case!(option_assignment, None, "bare flags", "#[ah_id(display)]");
+    case!(option_arguments, None, "bare flags", "#[ah_id(display)]");
     case!(unsupported_generate, Some("E0277"), "Opaque", "Generate");
     case!(unsupported_parse, Some("E0277"), "Opaque", "FromStr");
     case!(unsupported_display, Some("E0277"), "Opaque", "Display");

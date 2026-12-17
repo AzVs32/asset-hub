@@ -28,7 +28,7 @@ impl FromStr for TestValue {
 
 // No Clone, Copy, Ord, Hash or Default is required by the macro.
 #[derive(ah_id::Id, Debug, PartialEq)]
-#[id(generate, display, parse)]
+#[ah_id(generate, display, parse)]
 pub struct TestId(TestValue);
 
 fn check_text_interfaces<T>(text: &str)
@@ -63,7 +63,7 @@ impl FromStr for Number {
 }
 
 #[derive(ah_id::Id, Debug, PartialEq)]
-#[id(parse)]
+#[ah_id(parse)]
 struct ParsedNumber(Number);
 
 #[test]
@@ -87,7 +87,7 @@ impl Generate for Opaque {
 }
 
 #[derive(ah_id::Id, Debug, PartialEq)]
-#[id(generate)]
+#[ah_id(generate)]
 struct GeneratedOpaque(Opaque);
 
 #[test]
@@ -124,7 +124,7 @@ mod delegation {
     }
 
     #[derive(ah_id::Id, Debug, PartialEq)]
-    #[id(generate, parse)]
+    #[ah_id(generate, parse)]
     struct Id(Value);
 
     // Derived entry points wrap the value directly, even with a manual conversion.
@@ -165,7 +165,7 @@ mod as_ref {
     struct Value;
 
     #[derive(ah_id::Id)]
-    #[id(as_ref)]
+    #[ah_id(as_ref)]
     struct Explicit<T>(T);
 
     #[test]
@@ -179,11 +179,11 @@ mod deref {
     use super::TestValue;
 
     #[derive(ah_id::Id)]
-    #[id(as_ref, deref)]
+    #[ah_id(as_ref, deref)]
     struct Wrapper<T>(T);
 
     #[derive(ah_id::Id)]
-    #[id(generate, display, parse, as_ref, deref)]
+    #[ah_id(generate, display, parse, as_ref, deref)]
     struct Generated(TestValue);
 
     // Named constructors belong to the domain type when there is no strategy.
@@ -233,7 +233,7 @@ mod generic {
     }
 
     #[derive(ah_id::Id, Debug, PartialEq)]
-    #[id(generate, display, parse)]
+    #[ah_id(generate, display, parse)]
     struct GenericId<T>(Value<T>)
     where
         T: fmt::Display + FromStr + From<u8>;
@@ -246,7 +246,7 @@ mod generic {
     }
 
     #[derive(ah_id::Id)]
-    #[id(generate, display, parse, as_ref, deref)]
+    #[ah_id(generate, display, parse, as_ref, deref)]
     struct FlexibleId<T>(T);
 
     #[test]
@@ -287,7 +287,7 @@ mod generic {
     }
 
     #[derive(ah_id::Id)]
-    #[id(display, as_ref, deref)]
+    #[ah_id(display, as_ref, deref)]
     struct BorrowedId<'a, T, U = u8, const N: usize = 2>(Key<'a, T, U, N>);
 
     #[test]
@@ -313,7 +313,7 @@ mod generic {
     }
 
     #[derive(ah_id::Id)]
-    #[id(generate, display, parse, as_ref, deref)]
+    #[ah_id(generate, display, parse, as_ref, deref)]
     struct ProjectedId<S>(S::Key)
     where
         S: Schema;
@@ -344,7 +344,7 @@ mod hygiene {
     struct Option;
 
     #[derive(ah_id::Id, Debug, PartialEq)]
-    #[id(generate, display, parse)]
+    #[ah_id(generate, display, parse)]
     struct Id(TestValue);
 
     #[test]
@@ -382,7 +382,7 @@ mod non_copy {
     }
 
     #[derive(ah_id::Id)]
-    #[id(generate, display, parse)]
+    #[ah_id(generate, display, parse)]
     struct Id(Value);
 
     #[test]
@@ -399,7 +399,7 @@ mod custom_capabilities {
     struct Value;
 
     #[derive(ah_id::Id)]
-    #[id(deref)]
+    #[ah_id(deref)]
     struct Id(Value);
 
     // Unselected abilities remain available for domain-owned implementations.

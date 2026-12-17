@@ -1,6 +1,6 @@
 #[derive(ah_id::Id)]
-#[id(display)]
-#[id(parse, as_ref)]
+#[ah_id(display)]
+#[ah_id(parse, as_ref)]
 struct Id(u32);
 
 fn main() -> Result<(), std::num::ParseIntError> {

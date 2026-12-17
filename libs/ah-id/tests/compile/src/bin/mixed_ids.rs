@@ -1,9 +1,9 @@
 #[derive(ah_id::Id)]
-#[id(parse)]
+#[ah_id(parse)]
 struct AssetId(u32);
 
 #[derive(ah_id::Id)]
-#[id(parse)]
+#[ah_id(parse)]
 struct MountId(u32);
 
 fn main() {

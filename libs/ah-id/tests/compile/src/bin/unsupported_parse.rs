@@ -1,7 +1,7 @@
 struct Opaque;
 
 #[derive(ah_id::Id)]
-#[id(parse)]
+#[ah_id(parse)]
 struct Id(Opaque);
 
 fn main() {}

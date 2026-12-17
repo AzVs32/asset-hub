@@ -1,5 +1,5 @@
 #[derive(ah_id::Id)]
-#[id(display)]
+#[ah_id(display)]
 struct Id(u32);
 
 fn require<T: for<'a> TryFrom<&'a str>>() {}
