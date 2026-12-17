@@ -39,4 +39,4 @@ impl FromStr for UuidV7 {
     }
 }
 
-crate::value_macros::impl_value_traits!(UuidV7, uuid::Uuid);
+super::macros::impl_value_traits!(UuidV7, uuid::Uuid);

@@ -32,4 +32,4 @@ impl FromStr for Ulid {
     }
 }
 
-crate::value_macros::impl_value_traits!(Ulid, ::ulid::Ulid);
+super::macros::impl_value_traits!(Ulid, ::ulid::Ulid);

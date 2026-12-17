@@ -27,4 +27,4 @@ impl FromStr for NanoId {
     }
 }
 
-crate::value_macros::impl_value_traits!(NanoId, nid::Nanoid);
+super::macros::impl_value_traits!(NanoId, nid::Nanoid);
