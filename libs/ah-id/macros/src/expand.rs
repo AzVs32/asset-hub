@@ -1,12 +1,17 @@
 use crate::input::IdInput;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{Generics, Ident, WherePredicate, ext::IdentExt, parse::Parser, parse_quote};
 
 pub(crate) fn expand(input: IdInput<'_>) -> syn::Result<TokenStream> {
     let capabilities = &input.capabilities;
     let mut output = TokenStream::new();
+
+    if let Some(span) = input.deprecated_id_span {
+        output.extend(expand_deprecated_id(span));
+    }
+
     if capabilities.deref {
         output.extend(expand_deref(&input));
     }
@@ -22,7 +27,19 @@ pub(crate) fn expand(input: IdInput<'_>) -> syn::Result<TokenStream> {
     if capabilities.parse {
         output.extend(expand_parse(&input));
     }
+
     Ok(output)
+}
+
+fn expand_deprecated_id(span: Span) -> TokenStream {
+    quote_spanned! {span=>
+        const _: () = {
+            #[deprecated(note = "use #[ah_id(...)] instead of #[id(...)]")]
+            const LEGACY_ID_ATTRIBUTE: () = ();
+
+            LEGACY_ID_ATTRIBUTE
+        };
+    }
 }
 
 // Each capability extends a fresh copy of the struct's original bounds.
@@ -134,7 +151,7 @@ fn runtime_path(span: Span) -> syn::Result<TokenStream> {
     let runtime = crate_name("ah-id").map_err(|error| {
         syn::Error::new(
             span,
-            format!("cannot resolve `ah-id` for #[id(generate)] ({error})"),
+            format!("cannot resolve `ah-id` for #[ah_id(generate)] ({error})"),
         )
     })?;
     match runtime {

@@ -1,5 +1,5 @@
 #[derive(ah_id::Id)]
-#[id(as_ref, display, parse)]
+#[ah_id(as_ref, display, parse)]
 struct Id<T>(T)
 where
     T: Eq;

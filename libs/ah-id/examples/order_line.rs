@@ -17,7 +17,7 @@
 // Orders have independently generated IDs; a line is identified by its order ID and line number.
 mod ah_example_order {
     #[derive(ah_id::Id, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[id(generate, display, parse)]
+    #[ah_id(generate, display, parse)]
     pub struct OrderId(ah_id::NanoId);
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,7 +33,7 @@ mod ah_example_order_line_id {
     // The application assigns line numbers within each order, so the composite ID has no generator.
     // Derive Eq and Hash to use the entire composite identity as a set or cache key.
     #[derive(ah_id::Id, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[id(as_ref)]
+    #[ah_id(as_ref)]
     pub struct OrderLineId(OrderLineKey);
 
     #[derive(Debug, PartialEq, Eq, thiserror::Error)]

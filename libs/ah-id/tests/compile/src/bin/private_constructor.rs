@@ -1,6 +1,6 @@
 mod domain {
     #[derive(ah_id::Id)]
-    #[id(parse)]
+    #[ah_id(parse)]
     pub struct Id(u32);
 }
 

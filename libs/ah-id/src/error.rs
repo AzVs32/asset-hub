@@ -6,7 +6,7 @@
 /// human diagnostics, not a machine-readable error code. Callers should match
 /// this type rather than inspect its display text.
 ///
-/// Custom values keep their own `FromStr::Err` when using `#[id(parse)]`; this
+/// Custom values keep their own `FromStr::Err` when using `#[ah_id(parse)]`; this
 /// type is not imposed on domain-specific parsing or validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("invalid identifier")]

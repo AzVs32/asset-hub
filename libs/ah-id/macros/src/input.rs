@@ -1,26 +1,54 @@
+use proc_macro2::Span;
 use quote::ToTokens;
-use syn::{Data, DeriveInput, Field, Fields, Generics, Ident, Token, Type, Visibility};
+use syn::spanned::Spanned;
+use syn::{
+    Attribute, Data, DeriveInput, Field, Fields, Generics, Ident, Meta, Token, Type, Visibility,
+};
 
 pub(crate) struct IdInput<'a> {
     pub(crate) name: &'a Ident,
     pub(crate) generics: &'a Generics,
     pub(crate) value: &'a Type,
     pub(crate) capabilities: Capabilities,
+    pub(crate) deprecated_id_span: Option<Span>,
 }
 
 impl<'a> IdInput<'a> {
     pub(crate) fn parse(input: &'a DeriveInput) -> syn::Result<Self> {
         let field = single_field(input)?;
-        let mut errors = field_errors(field);
-        let capabilities = Capabilities::parse(input, &mut errors);
+
+        // An explicit #[ah_id] leaves all #[id] attributes to other derives.
+        let has_ah_id = input.attrs.iter().any(|attr| attr.path().is_ident("ah_id"));
+        let attribute_name = if has_ah_id { "ah_id" } else { "id" };
+        let mut attributes = input
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident(attribute_name))
+            .peekable();
+        let first_attribute = attributes.peek().copied();
+        let mut errors = field_errors(field, has_ah_id);
+        let capabilities = Capabilities::parse(attributes, &mut errors);
+
         if let Some(error) = errors {
             return Err(error);
         }
+        if capabilities.is_empty() {
+            let message = "Id requires at least one capability in #[ah_id(...)]: generate, display, parse, as_ref or deref";
+            return Err(match first_attribute {
+                Some(attr) => syn::Error::new_spanned(attr, message),
+                None => syn::Error::new(input.ident.span(), message),
+            });
+        }
+
+        let deprecated_id_span = first_attribute
+            .filter(|_| !has_ah_id)
+            .map(|attr| attr.path().span());
         Ok(Self {
             name: &input.ident,
             generics: &input.generics,
             value: &field.ty,
             capabilities,
+            deprecated_id_span,
         })
     }
 }
@@ -57,7 +85,7 @@ fn single_field(input: &DeriveInput) -> syn::Result<&Field> {
     Ok(field)
 }
 
-fn field_errors(field: &Field) -> Option<syn::Error> {
+fn field_errors(field: &Field, has_ah_id: bool) -> Option<syn::Error> {
     let mut errors = field.modifiers.require_empty().err();
     if !matches!(field.vis, Visibility::Inherited) {
         combine(
@@ -68,10 +96,14 @@ fn field_errors(field: &Field) -> Option<syn::Error> {
             ),
         );
     }
-    for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("id")) {
+    for attr in field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("ah_id") || (!has_ah_id && attr.path().is_ident("id")))
+    {
         combine(
             &mut errors,
-            syn::Error::new_spanned(attr, "place #[id(...)] on the struct, not the field"),
+            syn::Error::new_spanned(attr, "place #[ah_id(...)] on the struct, not the field"),
         );
     }
     errors
@@ -87,12 +119,23 @@ pub(crate) struct Capabilities {
 }
 
 impl Capabilities {
-    fn parse(input: &DeriveInput, errors: &mut Option<syn::Error>) -> Self {
+    fn parse<'a>(
+        attributes: impl Iterator<Item = &'a Attribute>,
+        errors: &mut Option<syn::Error>,
+    ) -> Self {
         let mut capabilities = Self::default();
-        let mut first_attribute = None;
-        for attribute in input.attrs.iter().filter(|attr| attr.path().is_ident("id")) {
-            first_attribute.get_or_insert(attribute);
-            let result = attribute.parse_nested_meta(|meta| {
+        for attribute in attributes {
+            let Meta::List(list) = &attribute.meta else {
+                combine(
+                    errors,
+                    syn::Error::new_spanned(
+                        attribute,
+                        "expected attribute arguments in parentheses: #[ah_id(...)]",
+                    ),
+                );
+                continue;
+            };
+            let result = list.parse_nested_meta(|meta| {
                 // Only resume at a known flag boundary. Otherwise let syn stop this attribute.
                 let at_boundary = meta.input.is_empty() || meta.input.peek(Token![,]);
                 match capabilities.parse_flag(meta) {
@@ -106,15 +149,6 @@ impl Capabilities {
             if let Err(error) = result {
                 combine(errors, error);
             }
-        }
-        // An invalid or misplaced option already explains why no flag was selected.
-        if capabilities.is_empty() && errors.is_none() {
-            let message =
-                "Id requires at least one capability: generate, display, parse, as_ref or deref";
-            *errors = Some(match first_attribute {
-                Some(attr) => syn::Error::new_spanned(attr, message),
-                None => syn::Error::new(input.ident.span(), message),
-            });
         }
         capabilities
     }
@@ -147,7 +181,7 @@ impl Capabilities {
         }
         if meta.input.peek(Token![=]) || meta.input.peek(syn::token::Paren) {
             return Err(meta.input.error(format!(
-                "Id capabilities are bare flags, use #[id({})]",
+                "Id capabilities are bare flags, use #[ah_id({})]",
                 meta.path.to_token_stream()
             )));
         }
@@ -189,7 +223,7 @@ mod tests {
                 .enumerate()
                 .filter_map(|(i, &name)| (mask & (1 << i) != 0).then_some(name))
                 .collect();
-            let attrs = format!("#[id({})]", selected.join(", "));
+            let attrs = format!("#[ah_id({})]", selected.join(", "));
             assert_eq!(
                 parse(&attrs)?,
                 Capabilities {
@@ -208,33 +242,65 @@ mod tests {
     #[test]
     fn combines_attributes_and_ignores_unrelated_ones() -> syn::Result<()> {
         assert_eq!(
-            parse("#[id(generate)] #[allow(dead_code)] #[id(display,)]")?,
-            parse("#[id(generate, display)]")?
+            parse("#[ah_id(generate)] #[allow(dead_code)] #[ah_id(display,)]")?,
+            parse("#[ah_id(generate, display)]")?
         );
-        assert_eq!(parse("#[id()] #[id(parse)]")?, parse("#[id(parse)]")?);
+        assert_eq!(
+            parse("#[ah_id()] #[ah_id(parse)]")?,
+            parse("#[ah_id(parse)]")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_ah_id_never_merges_or_falls_back_to_id() -> syn::Result<()> {
+        for attrs in [
+            "#[id(parse)] #[ah_id(display)]",
+            "#[ah_id(display)] #[id(parse)]",
+        ] {
+            assert_eq!(parse(attrs)?, parse("#[ah_id(display)]")?);
+        }
+        assert_rejected("#[id(parse)] #[ah_id()]", "at least one capability");
+        assert_rejected("#[ah_id(typo)] #[id(parse)]", "unknown Id option");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_options_still_validate_and_suggest_ah_id() -> syn::Result<()> {
+        assert_rejected("#[id]", "#[ah_id(...)]");
+        assert_rejected("#[id = true]", "#[ah_id(...)]");
+        assert_rejected("#[id(parse)] #[id(parse)]", "duplicate Id capability");
+        assert_rejected("#[id(display = true)]", "#[ah_id(display)]");
+        for source in [
+            "#[id(parse)] struct Id(#[id(display)] u32);",
+            "#[id(parse)] struct Id(#[ah_id(display)] u32);",
+        ] {
+            let errors = diagnostics(source)?;
+            assert_eq!(errors, ["place #[ah_id(...)] on the struct, not the field"]);
+        }
         Ok(())
     }
 
     #[test]
     fn rejects_empty_selections() {
-        for attrs in ["", "#[id()]", "#[id()] #[id()]"] {
+        for attrs in ["", "#[ah_id()]", "#[ah_id()] #[ah_id()]"] {
             assert_rejected(attrs, "at least one capability");
         }
     }
 
     #[test]
     fn rejects_duplicates_within_and_across_attributes() {
-        assert_rejected("#[id(parse, parse)]", "duplicate Id capability");
+        assert_rejected("#[ah_id(parse, parse)]", "duplicate Id capability");
         assert_rejected(
-            "#[id(parse)] #[id(display, parse)]",
+            "#[ah_id(parse)] #[ah_id(display, parse)]",
             "duplicate Id capability",
         );
     }
 
     #[test]
     fn rejects_arguments_on_flags() {
-        assert_rejected("#[id(generate = true)]", "bare flags");
-        assert_rejected("#[id(display(value))]", "bare flags");
+        assert_rejected("#[ah_id(generate = true)]", "bare flags");
+        assert_rejected("#[ah_id(display(value))]", "bare flags");
     }
 
     fn diagnostics(source: &str) -> syn::Result<Vec<String>> {
@@ -250,8 +316,8 @@ mod tests {
     #[test]
     fn combines_independent_field_and_option_errors() -> syn::Result<()> {
         let errors = diagnostics(
-            "#[id(parse, missing, parse)] #[id(other, parse)]
-             struct Id(#[id(display)] #[id(as_ref)] pub(crate) u32);",
+            "#[ah_id(parse, missing, parse)] #[ah_id(other, parse)]
+             struct Id(#[ah_id(display)] #[ah_id(as_ref)] pub(crate) u32);",
         )?;
         assert_eq!(errors.len(), 7);
         assert!(errors[0].contains("field must be private"));
@@ -269,11 +335,11 @@ mod tests {
     #[test]
     fn stops_at_invalid_syntax_but_checks_later_attributes() -> syn::Result<()> {
         let errors = diagnostics(
-            "#[id(display = true, broken)] #[id(parse display)]
-             #[id(display, parse, typo)] struct Id(u32);",
+            "#[ah_id(display = true, broken)] #[ah_id(parse display)]
+             #[ah_id(display, parse, typo)] struct Id(u32);",
         )?;
         assert_eq!(errors.len(), 3);
-        assert!(errors[0].contains("#[id(display)]"));
+        assert!(errors[0].contains("#[ah_id(display)]"));
         assert!(errors[1].contains("expected `,`"));
         assert!(errors[2].contains("unknown Id option `typo`"));
         Ok(())
@@ -282,9 +348,9 @@ mod tests {
     #[test]
     fn malformed_or_misplaced_flags_do_not_also_report_missing_flags() -> syn::Result<()> {
         for source in [
-            "struct Id(#[id(parse)] u32);",
-            "#[id(typo)] struct Id(u32);",
-            "#[id(parse(value))] struct Id(u32);",
+            "struct Id(#[ah_id(parse)] u32);",
+            "#[ah_id(typo)] struct Id(u32);",
+            "#[ah_id(parse(value))] struct Id(u32);",
         ] {
             let errors = diagnostics(source)?;
             assert_eq!(errors.len(), 1);
@@ -295,9 +361,9 @@ mod tests {
 
     #[test]
     fn reports_the_first_invalid_flag_in_source_order() {
-        assert_rejected("#[id(unknown, parse, parse)]", "unknown Id option");
+        assert_rejected("#[ah_id(unknown, parse, parse)]", "unknown Id option");
         assert_rejected(
-            "#[id(parse, parse)] #[id(unknown)]",
+            "#[ah_id(parse, parse)] #[ah_id(unknown)]",
             "duplicate Id capability",
         );
     }

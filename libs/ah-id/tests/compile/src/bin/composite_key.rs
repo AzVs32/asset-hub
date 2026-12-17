@@ -4,7 +4,7 @@ struct Key {
 }
 
 #[derive(ah_id::Id)]
-#[id(as_ref)]
+#[ah_id(as_ref)]
 struct LineId(Key);
 
 fn main() {

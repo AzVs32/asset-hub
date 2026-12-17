@@ -10,7 +10,7 @@ Add the dependency to your `Cargo.toml`, enabling the value type you need:
 
 ```toml
 [dependencies]
-ah-id = { version = "0.1.1", features = ["nanoid"] }
+ah-id = { version = "0.1.2", features = ["nanoid"] }
 ```
 
 | Feature | Provides |
@@ -22,9 +22,15 @@ ah-id = { version = "0.1.1", features = ["nanoid"] }
 
 Set `default-features = false` to use built-in values without the macro. `Generate` and `InvalidIdError` are always available.
 
-The derive macro requires one private tuple field and at least one option:
+Use a tuple struct with one private field. Put `#[ah_id(...)]` on the struct and select at least one option. You can split options across attributes, but each option may appear only once.
 
-| `#[id(...)]` option | Generated API |
+```rust
+#[derive(ah_id::Id)]
+#[ah_id(generate, display, parse)]
+pub struct OrderId(ah_id::NanoId);
+```
+
+| `#[ah_id(...)]` option | Generated API |
 | --- | --- |
 | `generate` | `new()` and `ah_id::Generate`, delegated to the value |
 | `display` | `Display`, delegated to the value |
@@ -35,6 +41,12 @@ The derive macro requires one private tuple field and at least one option:
 Options are independent. Choose standard derives such as `Clone`, `Copy`, `Eq` and `Hash` yourself. The macro adds no mutable access or `Default`.
 
 Generated parsing and generation directly wrap a valid value; they do not call a handwritten `TryFrom<Value>`. Enforce additional ID constraints in the wrapped type or implement those input paths manually. Text formats belong to the value's `Display` and `FromStr` implementations.
+
+### Migrating from `#[id(...)]`
+
+Starting with `ah-id` 0.1.2, use `#[ah_id(...)]` to select capabilities. The old spelling still works and emits one deprecation warning per struct.
+
+Migrate all ID options on a struct together. Once the struct has a `#[ah_id(...)]` attribute, `Id` ignores all `#[id]` attributes on the struct and field so other derives can use them. For example, `#[id(parse)] #[ah_id(display)]` selects only `display`.
 
 ### Examples
 

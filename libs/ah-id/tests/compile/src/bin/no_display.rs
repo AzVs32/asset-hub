@@ -1,5 +1,5 @@
 #[derive(ah_id::Id)]
-#[id(parse)]
+#[ah_id(parse)]
 struct Id(u32);
 
 fn require<T: std::fmt::Display>() {}

@@ -8,7 +8,7 @@
 //! # #[cfg(all(feature = "derive", feature = "uuid_v7"))]
 //! # {
 //! #[derive(ah_id::Id, Debug, Clone, Copy, PartialEq, Eq)]
-//! #[id(generate, display, parse)]
+//! #[ah_id(generate, display, parse)]
 //! pub struct MountId(ah_id::UuidV7);
 //!
 //! let id = MountId::new();
@@ -42,7 +42,17 @@ pub use generate::Generate;
 
 /// Derive selected ID capabilities for a newtype.
 ///
-/// Requires one private tuple field and explicit capability flags:
+/// The struct must have one private tuple field. Place `#[ah_id(...)]` on the
+/// struct and select at least one flag. You can split flags across attributes,
+/// but each flag may appear only once.
+///
+/// The old `#[id(...)]` spelling still works with a deprecation warning.
+/// Once the struct has a `#[ah_id(...)]` attribute, this derive ignores all
+/// `#[id]` attributes on the struct and field, even if `#[ah_id()]` is empty.
+/// Migrate all flags on a struct together.
+///
+/// # Capabilities
+///
 /// - `generate`: `new()` and [`Generate`], delegated to the field's `Generate`.
 /// - `display`: [`std::fmt::Display`], delegated to the field's display.
 /// - `parse`: `FromStr` and fallible text conversions, delegated to the field's

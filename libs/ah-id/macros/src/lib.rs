@@ -12,11 +12,12 @@ mod input;
 
 /// Derive selected ID capabilities for a tuple struct with one private field.
 ///
-/// Select capabilities with `#[id(...)]`: `generate`, `display`, `parse`,
-/// `as_ref` and `deref`. At least one option is required. Invalid struct shapes
-/// or options produce compile-time diagnostics. The `ah_id::Id` documentation
-/// describes each capability and its validation requirements.
-#[proc_macro_derive(Id, attributes(id))]
+/// Use `#[ah_id(...)]` on the struct to select at least one of `generate`,
+/// `display`, `parse`, `as_ref` and `deref`. See `ah_id::Id` for details.
+///
+/// The deprecated `#[id(...)]` spelling is recognized only if the struct has
+/// no `#[ah_id(...)]` attribute.
+#[proc_macro_derive(Id, attributes(ah_id, id))]
 pub fn derive_id(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     IdInput::parse(&input)

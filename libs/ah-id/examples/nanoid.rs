@@ -16,7 +16,7 @@
 
 #[cfg(feature = "derive")]
 #[derive(ah_id::Id, Debug, Clone, PartialEq, Eq)]
-#[id(generate, display, parse)]
+#[ah_id(generate, display, parse)]
 struct TokenId(ah_id::NanoId);
 
 fn main() -> Result<(), ah_id::InvalidIdError> {

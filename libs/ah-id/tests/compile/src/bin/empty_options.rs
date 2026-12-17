@@ -1,5 +1,5 @@
 #[derive(ah_id::Id)]
-#[id()]
+#[ah_id()]
 struct Id(u32);
 
 fn main() {}
