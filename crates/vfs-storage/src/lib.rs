@@ -21,7 +21,8 @@ pub const MAX_PATH_SEGMENT_BYTES: usize = 2048;
 /// Maximum length of a complete VFS path in UTF-8 bytes, including separators.
 pub const MAX_PATH_BYTES: usize = 16_384;
 
-const PATH_SEPARATOR: char = '/';
+/// Separates VFS path segments on every platform.
+pub const PATH_SEPARATOR: char = '/';
 
 pub use path_segment::{PathSegment, PathSegmentError};
 pub use storage_instance_id::StorageInstanceId;
