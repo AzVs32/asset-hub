@@ -1,0 +1,89 @@
+{
+  "version": "2.0.0",
+  "presentation": {
+    "panel": "shared",
+    "clear": true,
+    "focus": false
+  },
+  "tasks": [
+    {
+      "label": "Check (default)",
+      "type": "process",
+      "command": "cargo",
+      "args": ["check", "--workspace", "--all-targets", "--locked"],
+      "hide": true,
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "Test (default)",
+      "type": "process",
+      "command": "cargo",
+      "args": ["test", "--workspace", "--locked"],
+      "hide": true,
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "workspace",
+      "type": "process",
+      "command": "/bin/sh",
+      "args": ["-c", "${input:cargo-command}"],
+      "windows": {
+        "command": "cmd.exe",
+        "args": ["/d", "/s", "/c", "${input:cargo-command}"]
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "ah-id",
+      "type": "process",
+      "command": "/bin/sh",
+      "args": ["-c", "${input:cargo-command}"],
+      "windows": {
+        "command": "cmd.exe",
+        "args": ["/d", "/s", "/c", "${input:cargo-command}"]
+      },
+      "options": { "cwd": "${workspaceFolder}/libs/ah-id" },
+      "problemMatcher": {
+        "base": "$rustc",
+        "fileLocation": ["autoDetect", "${workspaceFolder}/libs/ah-id"]
+      }
+    },
+    {
+      "label": "ah-config",
+      "type": "process",
+      "command": "/bin/sh",
+      "args": ["-c", "${input:cargo-command}"],
+      "windows": {
+        "command": "cmd.exe",
+        "args": ["/d", "/s", "/c", "${input:cargo-command}"]
+      },
+      "options": { "cwd": "${workspaceFolder}/libs/ah-config" },
+      "problemMatcher": {
+        "base": "$rustc",
+        "fileLocation": ["autoDetect", "${workspaceFolder}/libs/ah-config"]
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "cargo-command",
+      "type": "pickString",
+      "description": "Select a Cargo command",
+      "default": "cargo check --workspace --all-targets --locked",
+      "options": [
+        { "label": "check", "value": "cargo check --workspace --all-targets --locked" },
+        { "label": "test", "value": "cargo test --workspace --locked" },
+        { "label": "clippy", "value": "cargo clippy --workspace --all-targets --locked -- -D warnings" },
+        { "label": "fmt", "value": "cargo fmt --all" },
+        { "label": "fmt-check", "value": "cargo fmt --all --check" },
+        { "label": "build", "value": "cargo build --workspace --locked" },
+        {
+          "label": "verify",
+          "value": "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked"
+        }
+      ]
+    }
+  ]
+}
