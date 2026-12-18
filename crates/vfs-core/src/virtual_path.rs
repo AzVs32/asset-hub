@@ -1,4 +1,5 @@
 use derive_more::{AsRef, Display, Into};
+use std::borrow::Borrow;
 use std::str::FromStr;
 use thiserror::Error;
 use vfs_storage::{MAX_PATH_BYTES, PATH_SEPARATOR, PathSegment, PathSegmentError};
@@ -50,13 +51,28 @@ impl VirtualPath {
         self.segments().next_back()
     }
 
-    /// Returns the immediate parent, or `None` for the root.
+    /// Returns an owned copy of the immediate parent, or `None` for the root.
+    /// Use [`Self::ancestor_strs`] to walk up the path without allocating.
     pub fn parent(&self) -> Option<Self> {
-        match self.0.rsplit_once(PATH_SEPARATOR)? {
-            (_, "") => None,
-            ("", _) => Some(Self::root()),
-            (parent, _) => Some(Self(parent.to_owned())),
-        }
+        Self::parent_str(self.as_str()).map(|s| Self(s.to_owned()))
+    }
+
+    /// Yields borrowed slices from this path up to and including `/`.
+    ///
+    /// The first item is the path itself. Each step removes one whole segment.
+    /// The root yields exactly one item.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vfs_core::{VirtualPath, VirtualPathError};
+    ///
+    /// let path = VirtualPath::try_from("/docs/report")?;
+    /// assert!(path.ancestor_strs().eq(["/docs/report", "/docs", "/"]));
+    /// # Ok::<(), VirtualPathError>(())
+    /// ```
+    pub fn ancestor_strs(&self) -> impl Iterator<Item = &str> {
+        std::iter::successors(Some(self.as_str()), |&path| Self::parent_str(path))
     }
 
     /// Appends one validated segment without changing this path.
@@ -100,6 +116,15 @@ impl VirtualPath {
         }
         Ok(())
     }
+
+    fn parent_str(path: &str) -> Option<&str> {
+        let root_len = PATH_SEPARATOR.len_utf8();
+        if path.len() == root_len {
+            return None;
+        }
+        let index = path.rfind(PATH_SEPARATOR)?;
+        Some(&path[..index.max(root_len)])
+    }
 }
 
 impl TryFrom<&str> for VirtualPath {
@@ -125,6 +150,14 @@ impl FromStr for VirtualPath {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::try_from(value)
+    }
+}
+
+/// Borrows the absolute path for case-sensitive lookup by `&str` in maps
+/// keyed by [`VirtualPath`]. The borrowed key preserves the original spelling.
+impl Borrow<str> for VirtualPath {
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 
