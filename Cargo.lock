@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ah-id"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ac8db3ff053a6e10093e75632b08693feb8ec36de9d0ebf7f6edebb2bcb6a7b"
+checksum = "d3347bf94cfc37fb1531cc71a9c9ebc5d61eebc94cf4425d6270412d81c18bfb"
 dependencies = [
  "ah-id-macros",
  "nid",
@@ -15,9 +15,9 @@ dependencies = [
 
 [[package]]
 name = "ah-id-macros"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f91d4d7d6905e3d1b6a9b2c80991ad3b98fe10e38ef77e343cd6eac82c268a"
+checksum = "86f9463fc109b15b9db61788111958bfbe55cabfcf96cce841af2890b42214a8"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

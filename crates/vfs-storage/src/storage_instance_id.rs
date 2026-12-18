@@ -15,5 +15,5 @@
 /// # Ok::<(), ah_id::InvalidIdError>(())
 /// ```
 #[derive(ah_id::Id, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[id(generate, display, parse)]
+#[ah_id(generate, display, parse)]
 pub struct StorageInstanceId(ah_id::NanoId);

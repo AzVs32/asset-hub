@@ -14,7 +14,7 @@ authors = ["AzVs"]
 vfs-storage = { path = "crates/vfs-storage" }
 vfs-entry = { path = "crates/vfs-entry" }
 
-ah-id = "0.1.1"
+ah-id = "0.1.2"
 bon = "3.10.3"
 getset = "0.1.7"
 derive_more = {version = "2.1.1", default-features = false}
