@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use vfs_core::{VirtualPath, VirtualPathError};
 use vfs_storage::{
     MAX_PATH_BYTES, MAX_PATH_SEGMENT_BYTES, PathSegment, PathSegmentError, StoragePath,
@@ -17,6 +18,38 @@ fn root_has_no_name_or_parent_and_joins_with_one_slash() -> Result<(), VirtualPa
     assert!(!child.is_root());
     assert_eq!(child.last_name(), Some("docs"));
     assert_eq!(child.parent(), Some(root));
+    Ok(())
+}
+
+#[test]
+fn ancestors_include_self_and_end_at_the_root_once() -> Result<(), VirtualPathError> {
+    let root = VirtualPath::root();
+    assert!(root.ancestor_strs().eq(["/"]));
+
+    let path = VirtualPath::try_from("/资料/旅行/海边.jpg")?;
+    let expected = ["/资料/旅行/海边.jpg", "/资料/旅行", "/资料", "/"];
+    assert!(path.ancestor_strs().eq(expected));
+
+    // 借用的祖先路径应与逐级获取的独立父路径一致。
+    let mut current = Some(path.clone());
+    for ancestor in path.ancestor_strs() {
+        assert_eq!(current.as_ref().map(VirtualPath::as_str), Some(ancestor));
+        current = current.and_then(|p| p.parent());
+    }
+    assert_eq!(current, None);
+    Ok(())
+}
+
+#[test]
+fn borrowed_keys_match_only_the_original_path_spelling() -> Result<(), VirtualPathError> {
+    let paths = HashMap::from([
+        (VirtualPath::root(), 0),
+        (VirtualPath::try_from("/Docs/资料")?, 1),
+    ]);
+    assert_eq!(paths.get("/"), Some(&0));
+    assert_eq!(paths.get("/Docs/资料"), Some(&1));
+    assert_eq!(paths.get("/docs/资料"), None);
+    assert_eq!(paths.get("/Docs/资料/"), None);
     Ok(())
 }
 
