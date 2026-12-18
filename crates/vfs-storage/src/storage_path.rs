@@ -31,44 +31,41 @@ impl StoragePath {
         self.0.split_terminator(PATH_SEPARATOR)
     }
 
-    /// Returns a new path with one segment appended, leaving this path unchanged.
+    /// Appends all segments of `path` without changing either input.
+    ///
+    /// Joining with [`Self::root`] on either side returns the other path.
+    /// Two nonempty paths are joined with a single `/`.
     ///
     /// # Errors
     ///
     /// Returns [`StoragePathError::TooLong`] if the result, including the
-    /// separator when needed, would exceed [`MAX_PATH_BYTES`] bytes.
+    /// separator when needed, exceeds [`MAX_PATH_BYTES`] bytes.
     ///
     /// # Examples
     ///
     /// ```
-    /// use vfs_storage::{PathSegment, StoragePath};
+    /// use vfs_storage::{PathSegment, StoragePath, StoragePathError};
     ///
-    /// let images = StoragePath::try_from("images")?;
-    /// let child = images.join(&PathSegment::try_from("photo.png")?)?;
-    /// assert_eq!(child.as_str(), "images/photo.png");
-    /// assert!(child.segments().eq(["images", "photo.png"]));
-    /// assert_eq!(child.parent(), Some(images));
-    /// # Ok::<(), vfs_storage::StoragePathError>(())
+    /// let base = StoragePath::try_from("public/images")?;
+    /// let album = base.join(&"trips/2026".parse()?)?;
+    /// assert_eq!(album.as_str(), "public/images/trips/2026");
+    ///
+    /// let name = PathSegment::try_from("photo.png")?;
+    /// let file = album.join(&StoragePath::from(name))?;
+    /// assert_eq!(file.as_str(), "public/images/trips/2026/photo.png");
+    /// # Ok::<(), StoragePathError>(())
     /// ```
-    pub fn join(&self, segment: &PathSegment) -> Result<Self, StoragePathError> {
-        let separator_len = if self.is_root() {
-            0
-        } else {
-            PATH_SEPARATOR.len_utf8()
-        };
-        let extra = separator_len + segment.as_str().len();
-
-        if self.0.len() + extra > MAX_PATH_BYTES {
+    pub fn join(&self, path: &Self) -> Result<Self, StoragePathError> {
+        if self.is_root() {
+            return Ok(path.clone());
+        }
+        if path.is_root() {
+            return Ok(self.clone());
+        }
+        if self.0.len() + PATH_SEPARATOR.len_utf8() + path.0.len() > MAX_PATH_BYTES {
             return Err(StoragePathError::TooLong);
         }
-
-        let path = if self.is_root() {
-            segment.as_str().to_owned()
-        } else {
-            format!("{self}{PATH_SEPARATOR}{segment}")
-        };
-
-        Ok(Self(path))
+        Ok(Self(format!("{self}{PATH_SEPARATOR}{path}")))
     }
 
     /// Returns the parent path, or `None` for the root.
@@ -111,6 +108,13 @@ impl FromStr for StoragePath {
     type Err = StoragePathError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::try_from(s)
+    }
+}
+
+/// Converts a validated name into a single-segment path, reusing its string.
+impl From<PathSegment> for StoragePath {
+    fn from(segment: PathSegment) -> Self {
+        Self(segment.into())
     }
 }
 

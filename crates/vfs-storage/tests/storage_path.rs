@@ -25,11 +25,35 @@ fn root_has_no_segments_and_is_the_parent_of_a_single_name() -> Result<(), Stora
     assert_eq!(root.parent(), None);
     assert_eq!(root.last_name(), None);
 
-    let child = root.join(&PathSegment::try_from(".hidden")?)?;
+    let child = StoragePath::try_from(".hidden")?;
     assert!(!child.is_root());
     assert_eq!(child.as_str(), ".hidden");
     assert_eq!(child.last_name(), Some(".hidden"));
     assert_eq!(child.parent(), Some(root));
+    Ok(())
+}
+
+#[test]
+fn joining_the_root_on_either_side_preserves_the_path() -> Result<(), StoragePathError> {
+    let root = StoragePath::root();
+    let path = StoragePath::try_from("images/旅行")?;
+    assert_eq!(root.join(&root)?, root);
+    assert_eq!(root.join(&path)?, path);
+    assert_eq!(path.join(&root)?, path);
+    Ok(())
+}
+
+#[test]
+fn join_appends_all_segments_in_order() -> Result<(), StoragePathError> {
+    let base = StoragePath::try_from("public/images")?;
+    let suffix = StoragePath::try_from("旅行/2026/照片.png")?;
+    let joined = base.join(&suffix)?;
+    assert_eq!(joined.as_str(), "public/images/旅行/2026/照片.png");
+    assert!(
+        joined
+            .segments()
+            .eq(base.segments().chain(suffix.segments()))
+    );
     Ok(())
 }
 
@@ -54,7 +78,7 @@ fn joining_parent_and_last_name_restores_the_path() -> Result<(), Box<dyn std::e
         let path = StoragePath::try_from(text)?;
         let parent = path.parent().ok_or("missing parent")?;
         let name = PathSegment::try_from(path.last_name().ok_or("missing last name")?)?;
-        assert_eq!(parent.join(&name)?, path);
+        assert_eq!(parent.join(&StoragePath::from(name))?, path);
     }
     Ok(())
 }
@@ -62,7 +86,7 @@ fn joining_parent_and_last_name_restores_the_path() -> Result<(), Box<dyn std::e
 #[test]
 fn only_forward_slashes_separate_segments() -> Result<(), StoragePathError> {
     let path: StoragePath = r"logs/12:30\report".parse()?;
-    let name = PathSegment::try_from(r"12:30\report")?;
+    let name = StoragePath::try_from(r"12:30\report")?;
     assert!(path.segments().eq(["logs", name.as_str()]));
     assert_eq!(StoragePath::try_from("logs")?.join(&name)?, path);
     Ok(())
@@ -93,19 +117,20 @@ fn paths_reject_absolute_and_invalid_segments_without_normalizing() {
 // 验证解析和拼接都将分隔符计入总长度，路径恰好达到上限时通过，超出一个字节时失败。
 #[test]
 fn parsing_and_joining_count_separators_toward_the_path_limit() -> Result<(), StoragePathError> {
-    let prefix = "a/".repeat((MAX_PATH_BYTES - "é".len()) / 2);
+    let suffix = StoragePath::try_from("b/é")?;
+    let prefix = "a/".repeat((MAX_PATH_BYTES - suffix.as_str().len()) / 2);
     let parent = StoragePath::try_from(prefix.trim_end_matches('/'))?;
-    let exact = format!("{prefix}é");
+    let exact = format!("{prefix}{suffix}");
     assert_eq!(exact.len(), MAX_PATH_BYTES);
-    assert_eq!(
-        parent.join(&PathSegment::try_from("é")?)?,
-        StoragePath::try_from(exact.as_str())?
-    );
+    let full = StoragePath::try_from(exact.as_str())?;
+    assert_eq!(parent.join(&suffix)?, full);
+    assert_eq!(full.join(&StoragePath::root())?, full);
+    assert_eq!(StoragePath::root().join(&full)?, full);
 
     let over = format!("{exact}a");
     assert_eq!(over.parse::<StoragePath>(), Err(StoragePathError::TooLong));
     assert_eq!(
-        parent.join(&PathSegment::try_from("éa")?),
+        parent.join(&StoragePath::try_from("b/éa")?),
         Err(StoragePathError::TooLong)
     );
     Ok(())
